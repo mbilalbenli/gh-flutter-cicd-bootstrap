@@ -1,0 +1,133 @@
+#!/usr/bin/env node
+
+const fs = require('fs-extra');
+const path = require('path');
+const inquirer = require('inquirer');
+const chalk = require('chalk');
+
+const { preFlightCheck } = require('../lib/pre-flight-check');
+const { copyFiles } = require('../lib/file-copier');
+const { generateSetupGuide } = require('../lib/guide-generator');
+
+async function main() {
+  console.log(chalk.blue.bold('\n🚀 Flutter CI/CD Bootstrap\n'));
+  
+  // Check if this is a Flutter project
+  try {
+    await preFlightCheck();
+  } catch (error) {
+    console.error(chalk.red('❌ Pre-flight check failed:'), error.message);
+    process.exit(1);
+  }
+
+  // Gather user configuration
+  const config = await inquirer.prompt([
+    {
+      type: 'input',
+      name: 'appName',
+      message: 'App name (displayed to users):',
+      default: 'My Flutter App',
+      validate: (input) => input.trim().length > 0 || 'App name is required'
+    },
+    {
+      type: 'input', 
+      name: 'bundleId',
+      message: 'Bundle ID (com.company.app):',
+      default: 'com.example.myapp',
+      validate: (input) => {
+        const bundleIdRegex = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
+        return bundleIdRegex.test(input) || 'Invalid bundle ID format (use com.company.app)';
+      }
+    },
+    {
+      type: 'input',
+      name: 'githubRepo', 
+      message: 'GitHub repository (username/repo):',
+      validate: (input) => {
+        const repoRegex = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
+        return repoRegex.test(input) || 'Invalid repository format (use username/repo)';
+      }
+    },
+    {
+      type: 'input',
+      name: 'mainBranch',
+      message: 'Main branch name:',
+      default: 'main'
+    },
+    {
+      type: 'input',
+      name: 'devBranch', 
+      message: 'Development branch name:',
+      default: 'dev'
+    },
+    {
+      type: 'input',
+      name: 'runnerLabels',
+      message: 'Self-hosted runner labels (comma-separated):',
+      default: 'self-hosted,macOS',
+      validate: (input) => input.trim().length > 0 || 'Runner labels are required'
+    },
+    {
+      type: 'confirm',
+      name: 'includeAndroid',
+      message: 'Include Android configuration?',
+      default: true
+    },
+    {
+      type: 'confirm', 
+      name: 'includeiOS',
+      message: 'Include iOS configuration?',
+      default: true
+    }
+  ]);
+
+  console.log(chalk.yellow('\n📋 Configuration Summary:'));
+  console.log(`App Name: ${config.appName}`);
+  console.log(`Bundle ID: ${config.bundleId}`);
+  console.log(`GitHub Repo: ${config.githubRepo}`);
+  console.log(`Branches: ${config.mainBranch} / ${config.devBranch}`);
+  console.log(`Runner Labels: ${config.runnerLabels}`);
+  console.log(`Android: ${config.includeAndroid ? '✅' : '❌'}`);
+  console.log(`iOS: ${config.includeiOS ? '✅' : '❌'}`);
+
+  const { proceed } = await inquirer.prompt([
+    {
+      type: 'confirm',
+      name: 'proceed',
+      message: 'Proceed with file copying?',
+      default: true
+    }
+  ]);
+
+  if (!proceed) {
+    console.log(chalk.yellow('👋 Setup cancelled.'));
+    process.exit(0);
+  }
+
+  try {
+    // Copy CI/CD files
+    console.log(chalk.blue('\n📁 Copying CI/CD files...'));
+    await copyFiles(config);
+
+    // Generate custom setup guide
+    console.log(chalk.blue('\n📝 Generating your custom setup guide...'));
+    await generateSetupGuide(config);
+
+    console.log(chalk.green.bold('\n🎉 Setup completed successfully!\n'));
+    console.log(chalk.yellow('📋 Next steps:'));
+    console.log('  1. Read your custom setup guide: ' + chalk.cyan('FLUTTER_CICD_SETUP.md'));
+    console.log('  2. Review all copied files before committing');
+    console.log('  3. Follow the Android/iOS configuration steps');
+    console.log('  4. Set up GitHub secrets and variables');
+    console.log('  5. Test your first deployment with: ' + chalk.cyan('git commit -m "deploy: test setup"'));
+    
+    console.log(chalk.red.bold('\n⚠️  Important: Review all files before committing to git!'));
+
+  } catch (error) {
+    console.error(chalk.red('\n❌ Setup failed:'), error.message);
+    console.error(chalk.gray(error.stack));
+    process.exit(1);
+  }
+}
+
+main().catch(console.error);

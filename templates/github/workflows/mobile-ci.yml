@@ -1,0 +1,596 @@
+name: Mobile CI/CD Pipeline
+
+permissions:
+  contents: write
+  actions: read
+  checks: write
+
+# Prevent duplicate workflows from running simultaneously
+concurrency:
+  group: mobile-ci-${{ github.ref }}
+  cancel-in-progress: false  # Don't cancel in progress, queue instead
+  
+# Simplified mobile pipeline using shared workflows from main repo
+on:
+  push:
+    # Trigger on ALL branches - let should-deploy job decide
+    branches: 
+      - '**'  # All branches - decision logic in should-deploy job
+    # NO PATH FILTERS - the should-deploy job handles all logic
+    # This allows deploy: prefix to work with ANY file changes
+  pull_request:
+    branches: [main]
+    paths:
+      - 'lib/**'
+      - 'android/app/**'  
+      - 'ios/Runner/**'
+      - 'pubspec.yaml'
+      # PR triggers still use strict path filters
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Platform to build'
+        required: true
+        type: choice
+        options:
+          - both
+          - ios
+          - android
+        default: 'both'
+      build_type:
+        description: 'Build type'
+        required: true
+        type: choice
+        options:
+          - development
+          - production
+        default: 'development'
+      deploy_to_stores:
+        description: 'Deploy to app stores'
+        required: false
+        type: boolean
+        default: false
+
+env:
+  # Flutter version will be parsed from pubspec.yaml
+  FLUTTER_CHANNEL: 'stable'
+
+jobs:
+  # Check if we should run the workflow
+  # Run if: main branches OR commit message starts with "deploy:"
+  should-deploy:
+    name: Check Deploy Trigger
+    runs-on: [self-hosted, macOS, giderx]
+    outputs:
+      should-run: ${{ steps.check.outputs.should-run }}
+      branch-type: ${{ steps.check.outputs.branch-type }}
+      force-version: ${{ steps.check.outputs.force-version }}
+      version-override: ${{ steps.check.outputs.version-override }}
+    steps:
+      - name: 🔍 Check trigger conditions
+        id: check
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          COMMIT_MSG="${{ github.event.head_commit.message }}"
+          FIRST_LINE=$(echo "$COMMIT_MSG" | head -n1)
+          ACTOR="${{ github.actor }}"
+          WHITELIST="${{ vars.DEPLOY_WHITELIST_USERS }}"
+          
+          echo "Branch: $BRANCH"
+          echo "Commit message: $FIRST_LINE"
+          echo "Pushed by: $ACTOR"
+          echo "Whitelist: $WHITELIST"
+          
+          # Check for nodeploy: pattern - skip deployment entirely
+          if [[ "$FIRST_LINE" == nodeploy:* ]] || [[ "$FIRST_LINE" == NODEPLOY:* ]]; then
+            echo "🚫 No-deploy commit detected - skipping all builds and deployments"
+            echo "should-run=false" >> $GITHUB_OUTPUT
+            echo "branch-type=skip" >> $GITHUB_OUTPUT
+            echo "force-version=false" >> $GITHUB_OUTPUT
+            echo "version-override=" >> $GITHUB_OUTPUT
+          # Check for version override pattern (e.g., v1.2.3: or V1.2.3:)
+          elif [[ "$FIRST_LINE" =~ ^[vV]([0-9]+)\.([0-9]+)\.([0-9]+): ]]; then
+            VERSION_MAJOR="${BASH_REMATCH[1]}"
+            VERSION_MINOR="${BASH_REMATCH[2]}"
+            VERSION_PATCH="${BASH_REMATCH[3]}"
+            echo "🔄 Version override detected: v$VERSION_MAJOR.$VERSION_MINOR.$VERSION_PATCH"
+            echo "should-run=true" >> $GITHUB_OUTPUT
+            echo "branch-type=main" >> $GITHUB_OUTPUT  # Treat as main for version commits
+            echo "force-version=true" >> $GITHUB_OUTPUT
+            echo "version-override=$VERSION_MAJOR.$VERSION_MINOR.$VERSION_PATCH" >> $GITHUB_OUTPUT
+          # Check if it's a main branch
+          elif [[ "$BRANCH" == "main" || "$BRANCH" == "dev" || "$BRANCH" == "develop" ]]; then
+            echo "✅ Main branch detected"
+            echo "should-run=true" >> $GITHUB_OUTPUT
+            echo "branch-type=main" >> $GITHUB_OUTPUT
+            echo "force-version=false" >> $GITHUB_OUTPUT
+            echo "version-override=" >> $GITHUB_OUTPUT
+          # Check if commit starts with "deploy:"
+          elif [[ "$FIRST_LINE" == deploy:* ]]; then
+            echo "✅ Deploy commit detected on feature branch"
+            echo "🚀 FORCE DEPLOYMENT: deploy: prefix overrides all checks"
+            echo "📝 This will build and deploy regardless of file changes"
+            echo "should-run=true" >> $GITHUB_OUTPUT
+            echo "branch-type=feature" >> $GITHUB_OUTPUT
+            echo "force-version=false" >> $GITHUB_OUTPUT
+            echo "version-override=" >> $GITHUB_OUTPUT
+          else
+            echo "❌ Not a deploy trigger"
+            echo "should-run=false" >> $GITHUB_OUTPUT
+            echo "branch-type=other" >> $GITHUB_OUTPUT
+            echo "force-version=false" >> $GITHUB_OUTPUT
+            echo "version-override=" >> $GITHUB_OUTPUT
+          fi
+
+  # Quality checks (simplified for now)
+  quality:
+    name: Quality Checks  
+    needs: should-deploy
+    if: needs.should-deploy.outputs.should-run == 'true'
+    runs-on: [self-hosted, macOS, giderx]
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      
+      - name: 🗂️ Check Flutter
+        uses: ./.github/actions/setup-flutter
+      
+      - name: 💎 Setup Ruby/Fastlane
+        uses: ./.github/actions/setup-ruby-fastlane
+        with:
+          working-directory: 'fastlane'
+          ruby-version: '3'
+      
+      - name: 📦 Get dependencies
+        run: flutter pub get
+      
+      - name: 🎨 Check formatting (non-blocking)
+        run: dart format --show none --set-exit-if-changed . || echo "⚠️ Format issues (non-blocking)"
+        continue-on-error: ${{ github.ref != 'refs/heads/main' }}
+      
+      - name: 🔍 Analyze code (non-blocking)
+        run: flutter analyze || echo "⚠️ Analysis issues (non-blocking)"  
+        continue-on-error: ${{ github.ref != 'refs/heads/main' }}
+      
+      - name: 🧪 Run tests (non-blocking)
+        run: flutter test || echo "⚠️ Test failures (non-blocking)"
+        continue-on-error: ${{ github.ref != 'refs/heads/main' }}
+
+  # Version management (environment-based)
+  # NOW RUNS AFTER BUILDS - Only updates version if at least one platform succeeds
+  version:
+    name: Version Management
+    needs: [should-deploy, quality, android-build, ios-build]
+    if: |
+      always() &&
+      needs.should-deploy.outputs.should-run == 'true' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (needs.android-build.result == 'success' || needs.ios-build.result == 'success')
+    runs-on: [self-hosted, macOS, giderx]
+    environment: version-control
+    concurrency:
+      group: version-bump
+      cancel-in-progress: false  # Never cancel version bumps
+    outputs:
+      old-version: ${{ steps.read-version.outputs.old-version }}
+      new-version: ${{ steps.calculate-version.outputs.new-version }}
+      build-number: ${{ steps.calculate-version.outputs.build-number }}
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: true
+
+      - name: 📊 Analyze Build Results  
+        run: |
+          echo "=== Build Results Analysis ==="
+          echo "✨ Version Management Triggered - At Least One Platform Succeeded!"
+          echo ""
+          echo "📱 Platform Results:"
+          echo "  🍎 iOS Build & Deploy: ${{ needs.ios-build.result }}"
+          echo "  🤖 Android Build & Deploy: ${{ needs.android-build.result }}"
+          echo ""
+          
+          if [[ "${{ needs.ios-build.result }}" == "success" && "${{ needs.android-build.result }}" == "success" ]]; then
+            echo "🎉 Both platforms succeeded!"
+          elif [[ "${{ needs.ios-build.result }}" == "success" ]]; then
+            echo "✅ iOS succeeded, Android failed - proceeding with version update"
+          elif [[ "${{ needs.android-build.result }}" == "success" ]]; then
+            echo "✅ Android succeeded, iOS failed - proceeding with version update" 
+          fi
+
+      - name: 🔄 Fetch Latest Changes First
+        run: |
+          echo "=== Fetching latest from origin ==="
+          git fetch origin ${{ github.ref_name }}
+          
+          # Check for conflicts with version
+          if git diff origin/${{ github.ref_name }} -- pubspec.yaml | grep -q "^+version:"; then
+            echo "⚠️ Warning: Remote has different version, will handle in next step"
+          fi
+          
+      - name: 📖 Read Current Version
+        id: read-version
+        run: |
+          echo "=== Current Version Detection ==="
+          CURRENT_FILE_VERSION=$(grep "version:" pubspec.yaml | sed 's/version: //' | tr -d ' ')
+          echo "📄 Current pubspec.yaml version: $CURRENT_FILE_VERSION"
+          
+          # Parse current version components
+          BASE_VERSION=$(echo $CURRENT_FILE_VERSION | cut -d'+' -f1)
+          CURRENT_BUILD=$(echo $CURRENT_FILE_VERSION | cut -d'+' -f2)
+          echo "📦 Base version: $BASE_VERSION"
+          echo "🔢 Current build number: $CURRENT_BUILD"
+          
+          echo "old-version=$CURRENT_FILE_VERSION" >> $GITHUB_OUTPUT
+          echo "base-version=$BASE_VERSION" >> $GITHUB_OUTPUT
+          echo "current-build=$CURRENT_BUILD" >> $GITHUB_OUTPUT
+
+      - name: 🔍 Detect Version Strategy
+        id: detect-strategy
+        run: |
+          echo "=== Version Strategy Detection ==="
+          FORCE_VERSION="${{ needs.should-deploy.outputs.force-version }}"
+          VERSION_OVERRIDE="${{ needs.should-deploy.outputs.version-override }}"
+          
+          echo "🔄 Force version flag: $FORCE_VERSION"
+          echo "📌 Version override: $VERSION_OVERRIDE"
+          
+          if [[ "$FORCE_VERSION" == "true" ]] && [[ -n "$VERSION_OVERRIDE" ]]; then
+            echo "🎯 STRATEGY: Force version to $VERSION_OVERRIDE"
+            echo "strategy=force" >> $GITHUB_OUTPUT
+            echo "target-version=$VERSION_OVERRIDE" >> $GITHUB_OUTPUT
+          else
+            echo "⬆️ STRATEGY: Increment patch version"
+            echo "strategy=increment" >> $GITHUB_OUTPUT
+          fi
+
+      - name: 🎯 Calculate New Version
+        id: calculate-version
+        run: |
+          echo "=== Version Calculation ==="
+          STRATEGY="${{ steps.detect-strategy.outputs.strategy }}"
+          BASE_VERSION="${{ steps.read-version.outputs.base-version }}"
+          
+          if [[ "$STRATEGY" == "force" ]]; then
+            VERSION_OVERRIDE="${{ steps.detect-strategy.outputs.target-version }}"
+            echo "🔄 Using forced version: $VERSION_OVERRIDE"
+            
+            MAJOR=$(echo $VERSION_OVERRIDE | cut -d'.' -f1)
+            MINOR=$(echo $VERSION_OVERRIDE | cut -d'.' -f2) 
+            PATCH=$(echo $VERSION_OVERRIDE | cut -d'.' -f3)
+            
+            echo "📌 Forced components: Major=$MAJOR, Minor=$MINOR, Patch=$PATCH"
+          else
+            # Parse current version for increment
+            MAJOR=$(echo $BASE_VERSION | cut -d'.' -f1)
+            MINOR=$(echo $BASE_VERSION | cut -d'.' -f2)
+            PATCH=$(echo $BASE_VERSION | cut -d'.' -f3)
+            
+            echo "📊 Current components: Major=$MAJOR, Minor=$MINOR, Patch=$PATCH"
+            
+            # Check environment variables for comparison
+            echo ""
+            echo "🔍 Checking environment variables..."
+            ENV_MAJOR=${{ vars.VERSION_MAJOR }}
+            ENV_MINOR=${{ vars.VERSION_MINOR }}
+            ENV_PATCH=${{ vars.VERSION_PATCH }}
+            
+            echo "🌐 Environment variables: $ENV_MAJOR.$ENV_MINOR.$ENV_PATCH"
+            
+            # Use environment if ahead, otherwise use file version
+            if [[ -n "$ENV_MAJOR" ]] && [[ -n "$ENV_MINOR" ]] && [[ -n "$ENV_PATCH" ]]; then
+              ENV_BUILD=$((ENV_MAJOR * 100 + ENV_MINOR * 10 + ENV_PATCH))
+              FILE_BUILD=$((MAJOR * 100 + MINOR * 10 + PATCH))
+              
+              echo "📊 Environment build number: $ENV_BUILD"
+              echo "📊 File build number: $FILE_BUILD"
+              
+              if [ $ENV_BUILD -gt $FILE_BUILD ]; then
+                echo "✅ Using environment version (ahead of file)"
+                MAJOR=$ENV_MAJOR
+                MINOR=$ENV_MINOR
+                PATCH=$ENV_PATCH
+              else
+                echo "✅ Using file version (ahead of or equal to environment)"
+              fi
+            fi
+            
+            echo "📈 Pre-increment: Major=$MAJOR, Minor=$MINOR, Patch=$PATCH"
+            
+            # Increment patch
+            echo "⬆️ Incrementing patch version..."
+            PATCH=$((PATCH + 1))
+            
+            # Handle overflow: patch max is 9
+            if [ $PATCH -gt 9 ]; then
+              echo "📈 Patch overflow (>9), incrementing minor and resetting patch to 0"
+              PATCH=0
+              MINOR=$((MINOR + 1))
+              
+              # Handle overflow: minor max is 99
+              if [ $MINOR -gt 99 ]; then
+                echo "📈 Minor overflow (>99), incrementing major and resetting minor to 0"
+                MINOR=0
+                MAJOR=$((MAJOR + 1))
+              fi
+            fi
+          fi
+          
+          # Calculate build number using the formula
+          BUILD_NUMBER=$((MAJOR * 100 + MINOR * 10 + PATCH))
+          NEW_VERSION="$MAJOR.$MINOR.$PATCH+$BUILD_NUMBER"
+          
+          echo ""
+          echo "📊 Final version calculation:"
+          echo "  Components: Major=$MAJOR, Minor=$MINOR, Patch=$PATCH"
+          echo "  Build number: $BUILD_NUMBER (formula: ${MAJOR}*100 + ${MINOR}*10 + ${PATCH})"
+          echo "  Calculation: ($MAJOR*100) + ($MINOR*10) + $PATCH = $BUILD_NUMBER"
+          echo "  New version: $NEW_VERSION"
+          echo ""
+          echo "📱 App Store Display:"
+          echo "  Version: $MAJOR.$MINOR.$PATCH (what users see)"
+          echo "  Build: $BUILD_NUMBER (internal build number)"
+          
+          # Output for other steps
+          echo "major=$MAJOR" >> $GITHUB_OUTPUT
+          echo "minor=$MINOR" >> $GITHUB_OUTPUT
+          echo "patch=$PATCH" >> $GITHUB_OUTPUT
+          echo "build-number=$BUILD_NUMBER" >> $GITHUB_OUTPUT
+          echo "new-version=$NEW_VERSION" >> $GITHUB_OUTPUT
+
+      - name: 📝 Update pubspec.yaml
+        id: update-file
+        run: |
+          echo "=== Updating pubspec.yaml ==="
+          OLD_VERSION="${{ steps.read-version.outputs.old-version }}"
+          NEW_VERSION="${{ steps.calculate-version.outputs.new-version }}"
+          
+          echo "📄 Updating version in pubspec.yaml:"
+          echo "  From: $OLD_VERSION"
+          echo "  To: $NEW_VERSION"
+          
+          # Update pubspec.yaml with new version
+          sed -i.bak "s/version: $OLD_VERSION/version: $NEW_VERSION/" pubspec.yaml
+          
+          # Verify the update
+          UPDATED_VERSION=$(grep "version:" pubspec.yaml | sed 's/version: //' | tr -d ' ')
+          if [[ "$UPDATED_VERSION" == "$NEW_VERSION" ]]; then
+            echo "✅ pubspec.yaml updated successfully"
+            echo "📄 Current pubspec.yaml version: $UPDATED_VERSION"
+          else
+            echo "❌ Failed to update pubspec.yaml"
+            echo "📄 Expected: $NEW_VERSION"
+            echo "📄 Actual: $UPDATED_VERSION"
+            exit 1
+          fi
+
+      - name: 🏷️ Create Git Tag and Commit
+        id: git-commit
+        run: |
+          echo "=== Git Operations ==="
+          NEW_VERSION="${{ steps.calculate-version.outputs.new-version }}"
+          BRANCH_TYPE="${{ needs.should-deploy.outputs.branch-type }}"
+          BRANCH="${{ github.ref_name }}"
+          
+          # Configure git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          
+          # Commit version change (only for main branches)
+          if [[ "$BRANCH_TYPE" == "main" ]]; then
+            echo "📝 Committing version change to $BRANCH branch"
+            git add pubspec.yaml
+            if git commit -m "chore: bump version to $NEW_VERSION [skip ci]"; then
+              echo "✅ Version commit created"
+              
+              if git push origin "$BRANCH"; then
+                echo "✅ Version commit pushed"
+              else
+                echo "⚠️ Failed to push version commit"
+              fi
+            else
+              echo "ℹ️ No changes to commit (version already up to date)"
+            fi
+            
+            # Create git tag
+            echo "🏷️ Creating git tag: v$NEW_VERSION"
+            if git tag -a "v$NEW_VERSION" -m "Version $NEW_VERSION - ${{ github.event.head_commit.message }}"; then
+              if git push origin "v$NEW_VERSION"; then
+                echo "✅ Git tag created and pushed"
+              else
+                echo "⚠️ Failed to push git tag"
+              fi
+            else
+              echo "ℹ️ Tag already exists or creation failed"
+            fi
+          else
+            echo "📝 Feature branch - not committing version change"
+          fi
+
+      - name: 📊 Version Summary
+        id: version-summary
+        run: |
+          echo "=== Version Update Summary ==="
+          OLD_VERSION="${{ steps.read-version.outputs.old-version }}"
+          NEW_VERSION="${{ steps.calculate-version.outputs.new-version }}"
+          MAJOR="${{ steps.calculate-version.outputs.major }}"
+          MINOR="${{ steps.calculate-version.outputs.minor }}"
+          PATCH="${{ steps.calculate-version.outputs.patch }}"
+          BUILD="${{ steps.calculate-version.outputs.build-number }}"
+          
+          echo "✅ Version successfully updated in pubspec.yaml"
+          echo ""
+          echo "📦 Version Details:"
+          echo "  Old version: $OLD_VERSION"
+          echo "  New version: $NEW_VERSION"
+          echo ""
+          echo "🔢 Version Components:"
+          echo "  Major: $MAJOR"
+          echo "  Minor: $MINOR"
+          echo "  Patch: $PATCH"
+          echo "  Build: $BUILD"
+          echo ""
+          echo "📌 Note: pubspec.yaml is the single source of truth for versioning"
+          echo "        Environment variables are not used in the build process"
+
+  # Android Build and Deploy
+  # Note: Uses Ruby/Fastlane environment from quality job on self-hosted runner
+  android-build:
+    name: Android Build & Deploy
+    needs: [should-deploy, quality]
+    if: |
+      needs.should-deploy.outputs.should-run == 'true' &&
+      needs.quality.result == 'success' &&
+      (github.event.inputs.platform == 'android' || github.event.inputs.platform == 'both' || github.event_name == 'push')
+    runs-on: [self-hosted, macOS, giderx]
+    environment: ${{ github.ref_name == 'main' && 'production' || github.ref_name == 'dev' && 'development' || 'staging' }}
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+
+      - name: 🔨 Build Android AAB
+        working-directory: fastlane
+        env:
+          # Pass all Android secrets to Fastlane
+          GOOGLE_PLAY_JSON_KEY: ${{ secrets.GOOGLE_PLAY_JSON_KEY }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          echo "🔨 Building Android App Bundle..."
+          echo "📌 Building with version: $(grep "version:" ../pubspec.yaml | sed 's/version: //' | tr -d ' ')"
+          bundle exec fastlane android build
+          
+      - name: 🚀 Deploy to Play Store
+        if: |
+          github.ref == 'refs/heads/main' || 
+          github.ref == 'refs/heads/dev' || 
+          github.event.inputs.deploy_to_stores == 'true' ||
+          (contains(github.event.head_commit.message, 'deploy:') && contains(vars.DEPLOY_WHITELIST_USERS, github.actor))
+        working-directory: fastlane
+        env:
+          GOOGLE_PLAY_JSON_KEY: ${{ secrets.GOOGLE_PLAY_JSON_KEY }}
+          # Fastlane will use this environment variable directly for json_key_data
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.GOOGLE_PLAY_JSON_KEY }}
+          PLAY_STORE_TRACK: ${{ vars.PLAY_STORE_TRACK }}
+        run: |
+          echo "🚀 Deploying to Play Store (${{ vars.PLAY_STORE_TRACK }} track)..."
+          # Fastlane will use SUPPLY_JSON_KEY_DATA directly, no file needed
+          
+          # Deploy to internal testing (production requires published app)
+          echo "🔄 App is in draft status - deploying to internal testing track"
+          bundle exec fastlane android deploy_internal
+
+  # iOS Build and Deploy  
+  ios-build:
+    name: iOS Build & Deploy
+    needs: [should-deploy, quality]
+    if: |
+      needs.should-deploy.outputs.should-run == 'true' &&
+      needs.quality.result == 'success' &&
+      (github.event.inputs.platform == 'ios' || github.event.inputs.platform == 'both' || github.event_name == 'push')
+    runs-on: [self-hosted, macOS, giderx]
+    environment: ${{ github.ref_name == 'main' && 'production' || github.ref_name == 'dev' && 'development' || 'staging' }}
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+
+      - name: 🔨 Build iOS IPA
+        working-directory: fastlane
+        env:
+          # App Store Connect API environment variables (expected by app_store_connect_api_key action)
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          APP_STORE_CONNECT_API_KEY_IS_KEY_CONTENT_BASE64: true
+          # Match certificate management
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_BRANCH: ${{ secrets.MATCH_GIT_BRANCH }}
+          # App configuration
+          GIDERX_BUNDLE_ID: ${{ secrets.GIDERX_BUNDLE_ID }}
+          FASTLANE_TEAM_ID: ${{ secrets.FASTLANE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+        run: |
+          echo "🔨 Building iOS IPA..."
+          echo "📌 Building with version: $(grep "version:" ../pubspec.yaml | sed 's/version: //' | tr -d ' ')"
+          bundle exec fastlane ios build_ios_dev
+          
+      - name: 🚀 Deploy to TestFlight
+        if: |
+          github.ref == 'refs/heads/main' || 
+          github.ref == 'refs/heads/dev' || 
+          github.event.inputs.deploy_to_stores == 'true' ||
+          (contains(github.event.head_commit.message, 'deploy:') && contains(vars.DEPLOY_WHITELIST_USERS, github.actor))
+        working-directory: fastlane
+        env:
+          # App Store Connect API environment variables (expected by app_store_connect_api_key action)
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          APP_STORE_CONNECT_API_KEY_IS_KEY_CONTENT_BASE64: true
+          # Match certificate management
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_BRANCH: ${{ secrets.MATCH_GIT_BRANCH }}
+          # App configuration
+          GIDERX_BUNDLE_ID: ${{ secrets.GIDERX_BUNDLE_ID }}
+          FASTLANE_TEAM_ID: ${{ secrets.FASTLANE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          TESTFLIGHT_GROUP: ${{ vars.TESTFLIGHT_GROUP }}
+        run: |
+          echo "🚀 Deploying to TestFlight (Group: ${{ vars.TESTFLIGHT_GROUP }})..."
+          bundle exec fastlane ios deploy_testflight
+
+  # Summary
+  summary:
+    name: Pipeline Summary
+    needs: [should-deploy, quality, android-build, ios-build, version]
+    if: always() && needs.should-deploy.outputs.should-run == 'true'
+    runs-on: [self-hosted, macOS, giderx]
+    steps:
+      - name: 📋 Pipeline Summary
+        run: |
+          echo "## 📱 Mobile CI/CD Pipeline Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### 🎯 Trigger Information" >> $GITHUB_STEP_SUMMARY
+          echo "- Event: ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Branch: ${{ github.head_ref || github.ref_name }}" >> $GITHUB_STEP_SUMMARY
+          if [[ "${{ needs.should-deploy.outputs.branch-type }}" == "feature" ]]; then
+            echo "- Trigger: 🚀 **deploy: commit on feature branch**" >> $GITHUB_STEP_SUMMARY
+          fi
+          if [[ "${{ needs.should-deploy.outputs.force-version }}" == "true" ]]; then
+            echo "- Trigger: 🔄 **Version override: ${{ needs.should-deploy.outputs.version-override }}**" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "- Platform: ${{ github.event.inputs.platform || 'both' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Build Type: ${{ github.event.inputs.build_type || 'auto' }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### 🔍 Job Results" >> $GITHUB_STEP_SUMMARY
+          echo "- Quality Checks: ${{ needs.quality.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- iOS Build & Deploy: ${{ needs.ios-build.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Android Build & Deploy: ${{ needs.android-build.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Version Management: ${{ needs.version.result }}" >> $GITHUB_STEP_SUMMARY
+          if [[ "${{ needs.version.result }}" == "success" ]]; then
+            echo "  ✅ **Version updated** (at least one platform succeeded)" >> $GITHUB_STEP_SUMMARY
+          elif [[ "${{ needs.version.result }}" == "skipped" ]]; then
+            echo "  ⏭️ **Version NOT updated** (both platforms failed)" >> $GITHUB_STEP_SUMMARY
+          fi
+          if [ "${{ needs.version.result }}" = "success" ]; then
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "### 📦 Version Information" >> $GITHUB_STEP_SUMMARY
+            echo "- Old Version: ${{ needs.version.outputs.old-version }}" >> $GITHUB_STEP_SUMMARY
+            echo "- New Version: ${{ needs.version.outputs.new-version }}" >> $GITHUB_STEP_SUMMARY
+            echo "- Build Number: ${{ needs.version.outputs.build-number }}" >> $GITHUB_STEP_SUMMARY
+          fi

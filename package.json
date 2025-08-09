@@ -1,0 +1,29 @@
+{
+  "name": "flutter-cicd-bootstrap",
+  "version": "1.0.0",
+  "description": "Bootstrap CI/CD for Flutter projects with GitHub Actions, Fastlane, and self-hosted runners",
+  "main": "bin/gh-flutter-cicd",
+  "bin": {
+    "gh-flutter-cicd": "bin/gh-flutter-cicd"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [
+    "flutter",
+    "cicd",
+    "github-actions", 
+    "fastlane",
+    "ios",
+    "android",
+    "deployment"
+  ],
+  "author": "mbilalbenli",
+  "license": "MIT",
+  "dependencies": {
+    "inquirer": "^9.2.0",
+    "chalk": "^4.1.2",
+    "fs-extra": "^11.1.1",
+    "path": "^0.12.7"
+  }
+}

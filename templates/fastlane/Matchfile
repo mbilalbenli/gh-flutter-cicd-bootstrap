@@ -1,0 +1,38 @@
+# Matchfile - Configuration for code signing with Match
+# This file configures how Fastlane Match manages iOS certificates and provisioning profiles
+
+# Git repository for storing certificates
+# Giderx certificate repository
+git_url(ENV["MATCH_GIT_URL"])
+
+# Storage mode - git is recommended for teams
+storage_mode("git")
+
+# Type of certificates/profiles to generate
+type("development") # Start with development as per Phase 2.1
+
+# Bundle identifier for giderx app
+app_identifier([
+  ENV["GIDERX_BUNDLE_ID"]
+])
+
+# Your Apple Developer Team ID
+team_id(ENV["FASTLANE_TEAM_ID"])
+
+# Username for Apple Developer Portal
+username(ENV["APPLE_ID"])
+
+# Platform
+platform("ios")
+
+# Generate profiles in Xcode 13+ format
+generate_apple_certs(true)
+
+# Clone only the branch we need (faster)
+shallow_clone(true)
+
+# Branch to use in certificates repo - giderx specific branch
+git_branch(ENV["MATCH_GIT_BRANCH"])
+
+# Verbose output for debugging
+verbose(false)

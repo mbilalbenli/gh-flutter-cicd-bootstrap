@@ -1,0 +1,224 @@
+name: 'Setup Flutter Smart'
+description: 'Smart Flutter SDK setup with version checking and compatibility validation'
+author: 'giderx'
+
+outputs:
+  flutter-version:
+    description: 'The Flutter SDK version that was set up'
+    value: ${{ steps.version-check.outputs.flutter-version }}
+  dart-version:
+    description: 'The Dart SDK version that was set up'
+    value: ${{ steps.version-check.outputs.dart-version }}
+  flutter-channel:
+    description: 'The Flutter channel being used'
+    value: ${{ steps.version-check.outputs.flutter-channel }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 🔍 Parse Required Versions
+      id: parse-versions
+      shell: bash
+      run: |
+        echo "📖 Parsing version requirements from pubspec.yaml..."
+        
+        # Check if pubspec.yaml exists
+        if [ ! -f "pubspec.yaml" ]; then
+          echo "❌ pubspec.yaml not found!"
+          exit 1
+        fi
+        
+        # Parse Flutter version constraint from pubspec.yaml
+        FLUTTER_CONSTRAINT=$(grep -A 2 "environment:" pubspec.yaml | grep "flutter:" | sed 's/.*flutter: *//' | tr -d '"' | tr -d "'")
+        
+        if [ -z "$FLUTTER_CONSTRAINT" ]; then
+          echo "⚠️ No Flutter version constraint found in pubspec.yaml"
+          REQUIRED_FLUTTER="stable"
+        else
+          echo "📋 Flutter constraint found: $FLUTTER_CONSTRAINT"
+          # Extract the minimum version number (e.g., ">=3.32.0 <4.0.0" -> "3.32.0")
+          REQUIRED_FLUTTER=$(echo "$FLUTTER_CONSTRAINT" | sed 's/[>=<^~]//g' | awk '{print $1}' | sed 's/^\s*//' | sed 's/\s*$//')
+          
+          if [[ ! "$REQUIRED_FLUTTER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "⚠️ Could not parse version from: $FLUTTER_CONSTRAINT"
+            REQUIRED_FLUTTER="stable"
+          fi
+        fi
+        
+        # Parse Dart SDK constraint
+        DART_CONSTRAINT=$(grep -A 1 "environment:" pubspec.yaml | grep "sdk:" | sed 's/.*sdk: *//' | tr -d '"' | tr -d "'")
+        echo "📋 Dart constraint found: $DART_CONSTRAINT"
+        REQUIRED_DART=$(echo "$DART_CONSTRAINT" | sed 's/[>=<^~]//g' | awk '{print $1}' | sed 's/^\s*//' | sed 's/\s*$//')
+        
+        echo "required-flutter=$REQUIRED_FLUTTER" >> $GITHUB_OUTPUT
+        echo "required-dart=$REQUIRED_DART" >> $GITHUB_OUTPUT
+        echo "📌 Required Flutter version: $REQUIRED_FLUTTER"
+        echo "📌 Required Dart SDK: $REQUIRED_DART"
+    
+    - name: 🔎 Check Current Flutter/Dart Versions
+      id: version-check
+      shell: bash
+      run: |
+        echo "🔍 Checking current Flutter installation..."
+        
+        REQUIRED_FLUTTER="${{ steps.parse-versions.outputs.required-flutter }}"
+        REQUIRED_DART="${{ steps.parse-versions.outputs.required-dart }}"
+        
+        # Check if Flutter is already installed
+        if command -v flutter &> /dev/null; then
+          echo "✅ Flutter is installed"
+          
+          # Get current Flutter version
+          CURRENT_FLUTTER=$(flutter --version --machine 2>/dev/null | grep '"flutterVersion"' | cut -d'"' -f4 || echo "")
+          CURRENT_DART=$(flutter --version --machine 2>/dev/null | grep '"dartSdkVersion"' | cut -d'"' -f4 || echo "")
+          CURRENT_CHANNEL=$(flutter --version --machine 2>/dev/null | grep '"channel"' | cut -d'"' -f4 || echo "stable")
+          
+          if [ -z "$CURRENT_FLUTTER" ]; then
+            # Fallback to text parsing if JSON fails
+            CURRENT_FLUTTER=$(flutter --version | head -1 | awk '{print $2}')
+            CURRENT_DART=$(dart --version 2>&1 | sed -n 's/.*version: \([0-9.]*\).*/\1/p')
+            CURRENT_CHANNEL="stable"
+          fi
+          
+          echo "📊 Current Flutter: $CURRENT_FLUTTER"
+          echo "📊 Current Dart: $CURRENT_DART"
+          echo "📊 Current Channel: $CURRENT_CHANNEL"
+          
+          # Check if current version matches required
+          if [ "$REQUIRED_FLUTTER" = "stable" ]; then
+            echo "📝 Using latest stable version"
+            NEEDS_INSTALL="false"
+          elif [ "$CURRENT_FLUTTER" = "$REQUIRED_FLUTTER" ]; then
+            echo "✅ Flutter version matches required: $REQUIRED_FLUTTER"
+            NEEDS_INSTALL="false"
+          else
+            # Check if current version satisfies the constraint
+            # Compare major.minor.patch versions
+            IFS='.' read -ra CURRENT <<< "$CURRENT_FLUTTER"
+            IFS='.' read -ra REQUIRED <<< "$REQUIRED_FLUTTER"
+            
+            CURRENT_MAJOR=${CURRENT[0]:-0}
+            CURRENT_MINOR=${CURRENT[1]:-0}
+            CURRENT_PATCH=${CURRENT[2]:-0}
+            REQUIRED_MAJOR=${REQUIRED[0]:-0}
+            REQUIRED_MINOR=${REQUIRED[1]:-0}
+            REQUIRED_PATCH=${REQUIRED[2]:-0}
+            
+            if [ "$CURRENT_MAJOR" -gt "$REQUIRED_MAJOR" ] || \
+               ([ "$CURRENT_MAJOR" -eq "$REQUIRED_MAJOR" ] && [ "$CURRENT_MINOR" -gt "$REQUIRED_MINOR" ]) || \
+               ([ "$CURRENT_MAJOR" -eq "$REQUIRED_MAJOR" ] && [ "$CURRENT_MINOR" -eq "$REQUIRED_MINOR" ] && [ "$CURRENT_PATCH" -ge "$REQUIRED_PATCH" ]); then
+              echo "✅ Current Flutter $CURRENT_FLUTTER satisfies requirement >= $REQUIRED_FLUTTER"
+              NEEDS_INSTALL="false"
+            else
+              echo "⚠️ Version mismatch: Current $CURRENT_FLUTTER < Required $REQUIRED_FLUTTER"
+              NEEDS_INSTALL="true"
+            fi
+          fi
+        else
+          echo "❌ Flutter is not installed"
+          CURRENT_FLUTTER=""
+          CURRENT_DART=""
+          CURRENT_CHANNEL="stable"
+          NEEDS_INSTALL="true"
+        fi
+        
+        echo "needs-install=$NEEDS_INSTALL" >> $GITHUB_OUTPUT
+        echo "current-flutter=$CURRENT_FLUTTER" >> $GITHUB_OUTPUT
+        echo "current-dart=$CURRENT_DART" >> $GITHUB_OUTPUT
+        echo "flutter-version=${CURRENT_FLUTTER:-$REQUIRED_FLUTTER}" >> $GITHUB_OUTPUT
+        echo "dart-version=${CURRENT_DART:-$REQUIRED_DART}" >> $GITHUB_OUTPUT
+        echo "flutter-channel=$CURRENT_CHANNEL" >> $GITHUB_OUTPUT
+    
+    - name: 🌐 Fetch Flutter Release Information
+      if: steps.version-check.outputs.needs-install == 'true'
+      id: fetch-releases
+      shell: bash
+      run: |
+        echo "📥 Fetching Flutter release information..."
+        
+        REQUIRED_FLUTTER="${{ steps.parse-versions.outputs.required-flutter }}"
+        
+        # Determine platform
+        if [[ "$RUNNER_OS" == "Linux" ]]; then
+          PLATFORM="linux"
+        elif [[ "$RUNNER_OS" == "macOS" ]]; then
+          PLATFORM="macos"
+        elif [[ "$RUNNER_OS" == "Windows" ]]; then
+          PLATFORM="windows"
+        else
+          echo "❌ Unsupported platform: $RUNNER_OS"
+          exit 1
+        fi
+        
+        # Fetch releases JSON
+        RELEASES_URL="https://storage.googleapis.com/flutter_infra_release/releases/releases_${PLATFORM}.json"
+        echo "📡 Fetching from: $RELEASES_URL"
+        
+        if ! RELEASES_JSON=$(curl -s "$RELEASES_URL"); then
+          echo "❌ Failed to fetch Flutter releases"
+          exit 1
+        fi
+        
+        # Parse to find the required version or latest stable
+        if [ "$REQUIRED_FLUTTER" = "stable" ]; then
+          # Get latest stable version
+          FLUTTER_HASH=$(echo "$RELEASES_JSON" | grep -o '"current_release"[^}]*' | grep -o '"stable"[^,]*' | cut -d'"' -f4)
+          FLUTTER_VERSION=$(echo "$RELEASES_JSON" | grep -A 10 "\"$FLUTTER_HASH\"" | grep '"version"' | head -1 | cut -d'"' -f4)
+          echo "📌 Latest stable Flutter: $FLUTTER_VERSION"
+        else
+          # Find specific version
+          FLUTTER_VERSION="$REQUIRED_FLUTTER"
+          FLUTTER_HASH=$(echo "$RELEASES_JSON" | grep -B 2 "\"version\": \"$FLUTTER_VERSION\"" | grep '"hash"' | head -1 | cut -d'"' -f4)
+          
+          if [ -z "$FLUTTER_HASH" ]; then
+            echo "⚠️ Version $REQUIRED_FLUTTER not found, using latest stable"
+            FLUTTER_HASH=$(echo "$RELEASES_JSON" | grep -o '"current_release"[^}]*' | grep -o '"stable"[^,]*' | cut -d'"' -f4)
+            FLUTTER_VERSION=$(echo "$RELEASES_JSON" | grep -A 10 "\"$FLUTTER_HASH\"" | grep '"version"' | head -1 | cut -d'"' -f4)
+          fi
+        fi
+        
+        # Get Dart SDK version for this Flutter version
+        DART_VERSION=$(echo "$RELEASES_JSON" | grep -A 10 "\"$FLUTTER_HASH\"" | grep '"dart_sdk_version"' | head -1 | cut -d'"' -f4 || echo "")
+        
+        echo "flutter-version=$FLUTTER_VERSION" >> $GITHUB_OUTPUT
+        echo "dart-version=$DART_VERSION" >> $GITHUB_OUTPUT
+        echo "📦 Will install Flutter $FLUTTER_VERSION (Dart $DART_VERSION)"
+    
+    - name: 🚀 Setup Flutter SDK
+      if: steps.version-check.outputs.needs-install == 'true'
+      uses: subosito/flutter-action@v2
+      with:
+        flutter-version: ${{ steps.fetch-releases.outputs.flutter-version || steps.parse-versions.outputs.required-flutter }}
+        channel: ${{ env.FLUTTER_CHANNEL || 'stable' }}
+        cache: false  # Disable cache as requested
+    
+    - name: 📊 Export Versions & Validate
+      shell: bash
+      run: |
+        echo "📊 Final Flutter Environment:"
+        echo "================================================"
+        
+        # Export versions for other steps
+        if command -v flutter &> /dev/null; then
+          FLUTTER_VERSION=$(flutter --version --machine 2>/dev/null | grep '"flutterVersion"' | cut -d'"' -f4 || flutter --version | head -1 | awk '{print $2}')
+          DART_VERSION=$(flutter --version --machine 2>/dev/null | grep '"dartSdkVersion"' | cut -d'"' -f4 || dart --version 2>&1 | sed -n 's/.*version: \([0-9.]*\).*/\1/p')
+          
+          echo "Flutter SDK: $FLUTTER_VERSION"
+          echo "Dart SDK: $DART_VERSION"
+          echo "Flutter Channel: ${{ steps.version-check.outputs.flutter-channel }}"
+          
+          # Export as environment variables
+          echo "FLUTTER_VERSION=$FLUTTER_VERSION" >> $GITHUB_ENV
+          echo "DART_VERSION=$DART_VERSION" >> $GITHUB_ENV
+          echo "FLUTTER_CHANNEL=${{ steps.version-check.outputs.flutter-channel }}" >> $GITHUB_ENV
+          
+          # Show Flutter doctor
+          echo ""
+          echo "📦 Flutter Doctor:"
+          flutter doctor -v || true
+        else
+          echo "❌ Flutter installation failed!"
+          exit 1
+        fi
+        
+        echo "================================================"

@@ -1,0 +1,217 @@
+name: Android Build and Deploy
+
+# Reusable workflow for Android builds and deployments
+on:
+  workflow_call:
+    inputs:
+      build_type:
+        description: 'Build type (development or production)'
+        required: true
+        type: string
+        default: 'development'
+      deploy_to_play_store:
+        description: 'Deploy to Play Store'
+        required: false
+        type: boolean
+        default: false
+      track:
+        description: 'Play Store track (internal, alpha, beta, production)'
+        required: false
+        type: string
+        default: 'internal'
+      version_bump:
+        description: 'Version bump type (none, patch, minor, major)'
+        required: false
+        type: string
+        default: 'none'
+    secrets:
+      GOOGLE_PLAY_JSON_KEY:
+        required: true
+      ANDROID_KEYSTORE_BASE64:
+        required: true
+      KEYSTORE_PASSWORD:
+        required: true
+      KEY_PASSWORD:
+        required: true
+      KEY_ALIAS:
+        required: true
+
+jobs:
+  android-build:
+    name: Android Build
+    runs-on: [self-hosted, macOS, giderx]
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build_number: ${{ steps.version.outputs.build_number }}
+      aab_path: ${{ steps.build.outputs.aab_path }}
+    
+    env:
+      GOOGLE_PLAY_JSON_KEY: ${{ secrets.GOOGLE_PLAY_JSON_KEY }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 🔧 Check Flutter
+        uses: ./.github/actions/setup-flutter
+
+      - name: 💎 Check Ruby/Fastlane
+        uses: ./.github/actions/setup-ruby-fastlane
+        with:
+          working-directory: 'fastlane'
+          ruby-version: '3'
+
+      - name: 📱 Install Flutter dependencies
+        run: flutter pub get
+
+      - name: 🔍 Run Flutter analyze
+        if: inputs.build_type == 'production'
+        run: |
+          echo "🔍 Running Flutter analyze..."
+          flutter analyze --no-pub
+
+      - name: 🧪 Run Flutter tests
+        if: inputs.build_type == 'production'
+        run: |
+          echo "🧪 Running Flutter tests..."
+          flutter test
+
+      - name: 📝 Check code formatting
+        if: inputs.build_type == 'production'
+        run: |
+          echo "📝 Checking Dart formatting..."
+          dart format --set-exit-if-changed --dry-run lib/
+
+      - name: 🔢 Version management
+        id: version
+        if: inputs.version_bump != 'none'
+        run: |
+          cd fastlane
+          bundle exec fastlane ci_bump_${{ inputs.version_bump }}
+          
+          VERSION=$(grep "version:" ../pubspec.yaml | sed 's/version: //')
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          BUILD_NUMBER=$(echo $VERSION | cut -d'+' -f2)
+          echo "build_number=$BUILD_NUMBER" >> $GITHUB_OUTPUT
+          echo "📦 Version: $VERSION"
+
+      - name: 🏗️ Build Android AAB
+        id: build
+        run: |
+          echo "🏗️ Building Android App Bundle..."
+          cd fastlane
+          bundle exec fastlane android build_android_release
+          
+          AAB_PATH="../build/app/outputs/bundle/release/app-release.aab"
+          if [[ -f "$AAB_PATH" ]]; then
+            echo "✅ AAB built successfully"
+            echo "aab_path=$AAB_PATH" >> $GITHUB_OUTPUT
+          else
+            echo "❌ AAB build failed"
+            exit 1
+          fi
+
+      - name: 📊 Build summary
+        run: |
+          echo "✅ Android build completed successfully!"
+          echo "🤖 Build type: ${{ inputs.build_type }}"
+          if [[ -f "${{ steps.build.outputs.aab_path }}" ]]; then
+            echo "📦 AAB size: $(ls -lh ${{ steps.build.outputs.aab_path }} | awk '{print $5}')"
+            echo "🔍 AAB info: $(file ${{ steps.build.outputs.aab_path }})"
+          fi
+          if [[ "${{ inputs.version_bump }}" != "none" ]]; then
+            echo "🔢 Version: ${{ steps.version.outputs.version }}"
+          fi
+
+  android-deploy:
+    name: Android Deploy to Play Store
+    needs: android-build
+    runs-on: [self-hosted, macOS, giderx]
+    if: inputs.deploy_to_play_store && success()
+    
+    env:
+      GOOGLE_PLAY_JSON_KEY: ${{ secrets.GOOGLE_PLAY_JSON_KEY }}
+
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+
+      - name: 💎 Check Ruby/Fastlane
+        uses: ./.github/actions/setup-ruby-fastlane
+        with:
+          working-directory: 'fastlane'
+          ruby-version: '3'
+
+      - name: 🚀 Deploy to Play Store
+        run: |
+          echo "🚀 Deploying to Play Store (${{ inputs.track }} track)..."
+          echo "📦 Version: ${{ needs.android-build.outputs.version }}"
+          
+          # Note: First upload must be done manually
+          # After first manual upload, uncomment the following:
+          
+          # if [[ "${{ inputs.track }}" == "production" ]]; then
+          #   cd fastlane
+          #   bundle exec fastlane android deploy_play_console_production
+          # else
+          #   cd fastlane
+          #   bundle exec fastlane android deploy_play_console_internal
+          # fi
+          
+          echo "⚠️ Note: First upload to Play Console must be done manually"
+          echo "📋 After first manual upload, automated deployment will be enabled"
+
+      - name: 📋 Play Store deployment summary
+        run: |
+          echo "### 🤖 Android Play Store Deployment"
+          echo ""
+          echo "- **Version**: ${{ needs.android-build.outputs.version }}"
+          echo "- **Build Number**: ${{ needs.android-build.outputs.build_number }}"
+          echo "- **Track**: ${{ inputs.track }}"
+          echo ""
+          if [[ "${{ inputs.track }}" == "production" ]]; then
+            echo "#### Production Release Notes:"
+            echo "- Ready for production deployment"
+            echo "- All quality checks passed"
+            echo "- Manual review recommended before release"
+          else
+            echo "#### Internal Testing Notes:"
+            echo "- AAB ready for internal testing"
+            echo "- Download artifact for manual upload (first time)"
+            echo "- Automated deployment available after first manual upload"
+          fi
+          echo ""
+          echo "#### Next Steps:"
+          echo "1. Download AAB artifact from this workflow"
+          echo "2. Go to [Google Play Console](https://play.google.com/console)"
+          echo "3. Upload AAB to ${{ inputs.track }} track"
+          echo "4. Review and publish the release"
+
+  android-artifacts:
+    name: Android Artifacts
+    needs: android-build
+    runs-on: [self-hosted, macOS, giderx]
+    if: always()
+    
+    steps:
+      - name: 📦 Upload AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-aab-${{ inputs.build_type }}-${{ github.run_number }}
+          path: ${{ needs.android-build.outputs.aab_path }}
+          if-no-files-found: warn
+          retention-days: ${{ inputs.build_type == 'production' && 30 || 7 }}
+          compression-level: 0
+
+      - name: 📊 Artifact summary
+        run: |
+          echo "📦 Android artifacts uploaded:"
+          echo "  - Build type: ${{ inputs.build_type }}"
+          echo "  - Artifact name: android-aab-${{ inputs.build_type }}-${{ github.run_number }}"
+          echo "  - Retention: ${{ inputs.build_type == 'production' && '30 days' || '7 days' }}"

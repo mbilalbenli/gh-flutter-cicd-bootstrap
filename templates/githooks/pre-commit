@@ -1,0 +1,131 @@
+#!/bin/bash
+# Pre-commit hook to prevent version conflicts in pubspec.yaml
+
+echo "🔄 Checking for remote updates and version conflicts..."
+
+# Get current branch name
+CURRENT_BRANCH=$(git branch --show-current)
+if [ -z "$CURRENT_BRANCH" ]; then
+    CURRENT_BRANCH="main"
+fi
+
+echo "📌 Current branch: $CURRENT_BRANCH"
+
+# Fetch latest from origin
+echo "📥 Fetching latest from origin/$CURRENT_BRANCH..."
+git fetch origin $CURRENT_BRANCH --quiet
+
+# Check if remote branch exists
+if ! git rev-parse --verify origin/$CURRENT_BRANCH >/dev/null 2>&1; then
+    echo "✅ No remote branch to check against (new branch)"
+    exit 0
+fi
+
+# Check if local is behind remote
+LOCAL=$(git rev-parse HEAD)
+REMOTE=$(git rev-parse origin/$CURRENT_BRANCH)
+BASE=$(git merge-base HEAD origin/$CURRENT_BRANCH)
+
+# Check for divergence
+if [ "$LOCAL" = "$REMOTE" ]; then
+    echo "✅ Already up to date with origin/$CURRENT_BRANCH"
+    exit 0
+fi
+
+if [ "$BASE" != "$REMOTE" ]; then
+    echo "⚠️  Your branch has diverged from origin/$CURRENT_BRANCH"
+    
+    # Check specifically for pubspec.yaml version conflicts
+    echo "🔍 Checking for version conflicts in pubspec.yaml..."
+    
+    # Get local version
+    LOCAL_VERSION=$(grep "^version:" pubspec.yaml | sed 's/version: //' | tr -d ' ')
+    
+    # Get remote version
+    REMOTE_VERSION=$(git show origin/$CURRENT_BRANCH:pubspec.yaml 2>/dev/null | grep "^version:" | sed 's/version: //' | tr -d ' ')
+    
+    if [ -n "$REMOTE_VERSION" ] && [ "$LOCAL_VERSION" != "$REMOTE_VERSION" ]; then
+        echo ""
+        echo "⚠️  VERSION CONFLICT DETECTED!"
+        echo "   Local version:  $LOCAL_VERSION"
+        echo "   Remote version: $REMOTE_VERSION"
+        echo ""
+        echo "🔧 Auto-resolving version conflict..."
+        
+        # Parse versions - use parameter expansion for reliability
+        LOCAL_BASE="${LOCAL_VERSION%+*}"
+        LOCAL_BUILD="${LOCAL_VERSION#*+}"
+        REMOTE_BASE="${REMOTE_VERSION%+*}"
+        REMOTE_BUILD="${REMOTE_VERSION#*+}"
+        
+        # Ensure we have numeric build numbers
+        LOCAL_BUILD_NUM=${LOCAL_BUILD:-0}
+        REMOTE_BUILD_NUM=${REMOTE_BUILD:-0}
+        
+        # Remove any non-numeric characters just in case
+        LOCAL_BUILD_NUM=$(echo "$LOCAL_BUILD_NUM" | sed 's/[^0-9]//g')
+        REMOTE_BUILD_NUM=$(echo "$REMOTE_BUILD_NUM" | sed 's/[^0-9]//g')
+        
+        # Default to 0 if empty
+        LOCAL_BUILD_NUM=${LOCAL_BUILD_NUM:-0}
+        REMOTE_BUILD_NUM=${REMOTE_BUILD_NUM:-0}
+        
+        if [ $REMOTE_BUILD_NUM -gt $LOCAL_BUILD_NUM ]; then
+            echo "📝 Updating local version to match remote: $REMOTE_VERSION"
+            sed -i.bak "s/version: $LOCAL_VERSION/version: $REMOTE_VERSION/" pubspec.yaml
+            rm pubspec.yaml.bak 2>/dev/null || true
+            git add pubspec.yaml
+            echo "✅ Version updated to $REMOTE_VERSION"
+            echo "   Your changes will be committed with the latest version"
+        elif [ $LOCAL_BUILD_NUM -gt $REMOTE_BUILD_NUM ]; then
+            echo "✅ Local version ($LOCAL_VERSION) is newer than remote ($REMOTE_VERSION)"
+            echo "   Proceeding with commit..."
+        else
+            echo "✅ Versions are equal ($LOCAL_VERSION)"
+            echo "   Proceeding with commit..."
+        fi
+    fi
+fi
+
+if [ "$BASE" = "$LOCAL" ]; then
+    echo "❌ ERROR: Your branch is behind origin/$CURRENT_BRANCH by $(git rev-list --count HEAD..origin/$CURRENT_BRANCH) commit(s)"
+    echo ""
+    echo "📥 Please pull latest changes before committing:"
+    echo "   git pull origin $CURRENT_BRANCH"
+    echo ""
+    echo "Or if you're sure about your changes:"
+    echo "   git pull --rebase origin $CURRENT_BRANCH"
+    echo ""
+    echo "To skip this check (not recommended):"
+    echo "   git commit --no-verify"
+    exit 1
+fi
+
+# Additional check for uncommitted version changes
+if git diff --cached --name-only | grep -q "pubspec.yaml"; then
+    echo "📋 Verifying pubspec.yaml changes..."
+    
+    # Check if version was modified
+    if git diff --cached pubspec.yaml | grep -q "^[+-]version:"; then
+        STAGED_VERSION=$(git diff --cached pubspec.yaml | grep "^+version:" | sed 's/+version: //' | tr -d ' ')
+        
+        if [ -n "$STAGED_VERSION" ]; then
+            echo "📦 Version change detected: $STAGED_VERSION"
+            
+            # Fetch one more time to be absolutely sure
+            git fetch origin $CURRENT_BRANCH --quiet
+            LATEST_REMOTE_VERSION=$(git show origin/$CURRENT_BRANCH:pubspec.yaml 2>/dev/null | grep "^version:" | sed 's/version: //' | tr -d ' ')
+            
+            if [ -n "$LATEST_REMOTE_VERSION" ] && [ "$STAGED_VERSION" = "$LATEST_REMOTE_VERSION" ]; then
+                echo "⚠️  WARNING: Version $STAGED_VERSION already exists on remote!"
+                echo "   The CI/CD pipeline will auto-increment versions."
+                echo "   Consider letting the pipeline handle versioning."
+                echo ""
+                echo "   To proceed anyway: git commit --no-verify"
+                exit 1
+            fi
+        fi
+    fi
+fi
+
+echo "✅ All checks passed! Ready to commit."

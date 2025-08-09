@@ -1,0 +1,192 @@
+name: iOS Build and Deploy
+
+# Reusable workflow for iOS builds and deployments
+on:
+  workflow_call:
+    inputs:
+      build_type:
+        description: 'Build type (development or production)'
+        required: true
+        type: string
+        default: 'development'
+      deploy_to_testflight:
+        description: 'Deploy to TestFlight'
+        required: false
+        type: boolean
+        default: false
+      version_bump:
+        description: 'Version bump type (none, patch, minor, major)'
+        required: false
+        type: string
+        default: 'none'
+    secrets:
+      MATCH_GIT_URL:
+        required: true
+      MATCH_GIT_BRANCH:
+        required: true
+      MATCH_PASSWORD:
+        required: true
+      ASC_KEY_ID:
+        required: true
+      ASC_ISSUER_ID:
+        required: true
+      ASC_KEY_P8_BASE64:
+        required: true
+      GIDERX_BUNDLE_ID:
+        required: true
+      APPLE_ID:
+        required: true
+      FASTLANE_TEAM_ID:
+        required: true
+
+jobs:
+  ios-build:
+    name: iOS Build
+    runs-on: [self-hosted, macOS, giderx]
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build_number: ${{ steps.version.outputs.build_number }}
+      ipa_path: ${{ steps.build.outputs.ipa_path }}
+    
+    env:
+      MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+      MATCH_GIT_BRANCH: ${{ secrets.MATCH_GIT_BRANCH }}
+      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+      APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.ASC_KEY_P8_BASE64 }}
+      APP_STORE_CONNECT_API_KEY_IS_KEY_CONTENT_BASE64: true
+      GIDERX_BUNDLE_ID: ${{ secrets.GIDERX_BUNDLE_ID }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      FASTLANE_TEAM_ID: ${{ secrets.FASTLANE_TEAM_ID }}
+
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 🔧 Check Flutter
+        uses: ./.github/actions/setup-flutter
+
+      - name: 💎 Check Ruby/Fastlane
+        uses: ./.github/actions/setup-ruby-fastlane
+        with:
+          working-directory: 'fastlane'
+          ruby-version: '3'
+
+      - name: 📱 Install Flutter dependencies
+        run: flutter pub get
+
+      - name: 🔍 Run Flutter analyze
+        if: inputs.build_type == 'production'
+        run: |
+          echo "🔍 Running Flutter analyze..."
+          flutter analyze --no-pub
+
+      - name: 🧪 Run Flutter tests
+        if: inputs.build_type == 'production'
+        run: |
+          echo "🧪 Running Flutter tests..."
+          flutter test
+
+      - name: 📝 Check code formatting
+        if: inputs.build_type == 'production'
+        run: |
+          echo "📝 Checking Dart formatting..."
+          dart format --set-exit-if-changed --dry-run lib/
+
+      - name: 🔢 Version management
+        id: version
+        if: inputs.version_bump != 'none'
+        run: |
+          cd fastlane
+          bundle exec fastlane ci_bump_${{ inputs.version_bump }}
+          
+          VERSION=$(grep "version:" ../pubspec.yaml | sed 's/version: //')
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          BUILD_NUMBER=$(echo $VERSION | cut -d'+' -f2)
+          echo "build_number=$BUILD_NUMBER" >> $GITHUB_OUTPUT
+          echo "📦 Version: $VERSION"
+
+      - name: 🏗️ Build iOS app
+        id: build
+        run: |
+          echo "🏗️ Building iOS app (${{ inputs.build_type }})..."
+          
+          if [[ "${{ inputs.build_type }}" == "production" ]]; then
+            echo "📱 Building for TestFlight/App Store..."
+            cd fastlane
+            bundle exec fastlane ios deploy_testflight
+            echo "ipa_path=build/ios/giderx-testflight.ipa" >> $GITHUB_OUTPUT
+          else
+            echo "🔨 Building for development..."
+            cd fastlane
+            bundle exec fastlane ios build_ios_dev
+            echo "ipa_path=build/ios/giderx-development.ipa" >> $GITHUB_OUTPUT
+          fi
+
+      - name: 📊 Build summary
+        run: |
+          echo "✅ iOS build completed successfully!"
+          echo "📱 Build type: ${{ inputs.build_type }}"
+          if [[ -f "${{ steps.build.outputs.ipa_path }}" ]]; then
+            echo "📦 IPA size: $(ls -lh ${{ steps.build.outputs.ipa_path }} | awk '{print $5}')"
+          fi
+          if [[ "${{ inputs.version_bump }}" != "none" ]]; then
+            echo "🔢 Version: ${{ steps.version.outputs.version }}"
+          fi
+
+  ios-deploy:
+    name: iOS Deploy to TestFlight
+    needs: ios-build
+    runs-on: [self-hosted, macOS, giderx]
+    if: inputs.deploy_to_testflight && success()
+    
+    steps:
+      - name: 🚀 Deploy to TestFlight
+        run: |
+          echo "🚀 Deploying to TestFlight..."
+          echo "📱 Version: ${{ needs.ios-build.outputs.version }}"
+          echo "✅ IPA has been uploaded to TestFlight in the build step"
+          echo "📲 Check TestFlight for the new build"
+
+      - name: 📋 TestFlight deployment summary
+        run: |
+          echo "### 🚀 iOS TestFlight Deployment Complete"
+          echo ""
+          echo "- **Version**: ${{ needs.ios-build.outputs.version }}"
+          echo "- **Build Number**: ${{ needs.ios-build.outputs.build_number }}"
+          echo "- **Status**: Successfully uploaded to TestFlight"
+          echo ""
+          echo "#### Next Steps:"
+          echo "1. Open [App Store Connect](https://appstoreconnect.apple.com)"
+          echo "2. Navigate to TestFlight tab"
+          echo "3. Review and distribute the build to testers"
+          echo "4. Submit for App Store review when ready"
+
+  ios-artifacts:
+    name: iOS Artifacts
+    needs: ios-build
+    runs-on: [self-hosted, macOS, giderx]
+    if: always()
+    
+    steps:
+      - name: 📦 Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa-${{ inputs.build_type }}-${{ github.run_number }}
+          path: ${{ needs.ios-build.outputs.ipa_path }}
+          if-no-files-found: warn
+          retention-days: ${{ inputs.build_type == 'production' && 30 || 7 }}
+          compression-level: 0
+
+      - name: 📊 Artifact summary
+        run: |
+          echo "📦 iOS artifacts uploaded:"
+          echo "  - Build type: ${{ inputs.build_type }}"
+          echo "  - Artifact name: ios-ipa-${{ inputs.build_type }}-${{ github.run_number }}"
+          echo "  - Retention: ${{ inputs.build_type == 'production' && '30 days' || '7 days' }}"

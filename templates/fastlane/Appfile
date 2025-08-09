@@ -1,0 +1,9 @@
+# iOS
+app_identifier("com.giderx.app") # The bundle identifier of your app
+apple_id("") # Your Apple email address - will be set later
+
+# Android
+package_name("com.giderx.app") # The package name of your app
+
+# For more information about the Appfile, see:
+#     https://docs.fastlane.tools/advanced/#appfile

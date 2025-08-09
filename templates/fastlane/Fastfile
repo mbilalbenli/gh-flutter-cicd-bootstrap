@@ -1,0 +1,1211 @@
+# This file contains the fastlane.tools configuration
+# You can find the documentation at https://docs.fastlane.tools
+#
+# For a list of all available actions, check out
+#     https://docs.fastlane.tools/actions
+#
+# For a list of all available plugins, check out
+#     https://docs.fastlane.tools/plugins/available-plugins
+#
+
+# Update these to match your project configuration
+default_platform(:ios)
+
+platform :ios do
+  desc "Hello World lane for iOS"
+  lane :hello_world do
+    UI.message("Hello World from iOS lane! 🎉")
+    UI.message("Running on self-hosted machine")
+  end
+
+  # ============================================
+  # Phase 2.1: iOS Certificate Setup
+  # ============================================
+  
+  desc "Setup App Store Connect API authentication"  
+  lane :setup_app_store_api do
+    api_key = setup_app_store_connect
+    
+    # Store the API key for use in other lanes
+    lane_context[SharedValues::APP_STORE_CONNECT_API_KEY] = api_key
+    
+    api_key
+  end
+  
+  desc "Setup iOS development certificates (Phase 2.1)"
+  lane :setup_certificates_dev do
+    UI.header("iOS Development Certificate Setup - giderx-profiles branch")
+    
+    # Setup App Store Connect API - will auto-load from APP_STORE_CONNECT_API_KEY_* env vars
+    app_store_connect_api_key
+    
+    # Use configured Match settings
+    match_git_url = ENV["MATCH_GIT_URL"]
+    match_git_branch = ENV["MATCH_GIT_BRANCH"]
+    bundle_id = ENV["GIDERX_BUNDLE_ID"]
+    
+    UI.message("Match Git URL: #{match_git_url}")
+    UI.message("Match Git Branch: #{match_git_branch}")
+    UI.message("Bundle ID: #{bundle_id}")
+    
+    # Run Match for development certificates (will auto-use API key from context)
+    match(
+      type: "development",
+      app_identifier: bundle_id,
+      git_url: match_git_url,
+      git_branch: match_git_branch,
+      readonly: false,  # Allow creating new certificates if needed
+      force: false,     # Don't force recreation of existing valid certs
+      verbose: true
+    )
+    
+    UI.success("✅ Development certificates configured successfully from #{match_git_branch} branch!")
+  end
+  
+  desc "Download existing iOS certificates (read-only)"
+  lane :sync_certificates do
+    UI.header("Downloading iOS Certificates from giderx-profiles branch")
+    
+    # Setup App Store Connect API - will auto-load from APP_STORE_CONNECT_API_KEY_* env vars
+    app_store_connect_api_key
+    
+    # Use configured Match settings
+    match_git_url = ENV["MATCH_GIT_URL"]
+    match_git_branch = ENV["MATCH_GIT_BRANCH"]
+    bundle_id = ENV["GIDERX_BUNDLE_ID"]
+    
+    UI.message("Syncing from branch: #{match_git_branch}")
+    
+    # Run Match in read-only mode (will auto-use API key from context)
+    match(
+      type: "development",
+      app_identifier: bundle_id,
+      git_url: match_git_url,
+      git_branch: match_git_branch,
+      readonly: true,  # Only download, don't create
+      verbose: true
+    )
+    
+    UI.success("✅ Certificates synced successfully from #{match_git_branch} branch!")
+  end
+
+  # ============================================
+  # Optimized for Self-Hosted Mac Runner
+  # ============================================
+  
+  desc "Setup distribution certificates for App Store"
+  lane :setup_certificates_dist do
+    UI.header("iOS Distribution Certificate Setup - giderx-profiles branch")
+    
+    # Setup App Store Connect API - will auto-load from APP_STORE_CONNECT_API_KEY_* env vars
+    app_store_connect_api_key
+    
+    # Use configured Match settings
+    match_git_url = ENV["MATCH_GIT_URL"]
+    match_git_branch = ENV["MATCH_GIT_BRANCH"]
+    bundle_id = ENV["GIDERX_BUNDLE_ID"]
+    
+    UI.message("Setting up App Store distribution certificates...")
+    UI.message("Bundle ID: #{bundle_id}")
+    
+    # Run Match for distribution certificates (will auto-use API key from context)
+    match(
+      type: "appstore",
+      app_identifier: bundle_id,
+      git_url: match_git_url,
+      git_branch: match_git_branch,
+      readonly: false,  # Create if needed
+      force: false,     # Don't recreate existing valid certs
+      verbose: true
+    )
+    
+    UI.success("✅ Distribution certificates configured successfully!")
+  end
+  
+  desc "Update provisioning profiles only (keeps existing certificates)"
+  lane :update_profiles do
+    UI.header("Updating Provisioning Profiles Only")
+    
+    # Setup App Store Connect API - will auto-load from APP_STORE_CONNECT_API_KEY_* env vars
+    app_store_connect_api_key
+    
+    # Use configured Match settings
+    match_git_url = ENV["MATCH_GIT_URL"]
+    match_git_branch = ENV["MATCH_GIT_BRANCH"]
+    bundle_id = ENV["GIDERX_BUNDLE_ID"]
+    
+    UI.message("Updating profiles for: #{bundle_id}")
+    
+    # Update development profile
+    match(
+      type: "development",
+      app_identifier: bundle_id,
+      git_url: match_git_url,
+      git_branch: match_git_branch,
+      readonly: false,
+      force_for_new_devices: true,  # Force profile update if new devices added
+      skip_confirmation: true,  # Skip interactive confirmations
+      verbose: true
+    )
+    
+    # Update distribution profile
+    match(
+      type: "appstore",
+      app_identifier: bundle_id,
+      git_url: match_git_url,
+      git_branch: match_git_branch,
+      readonly: false,
+      force_for_new_devices: true,
+      skip_confirmation: true,
+      verbose: true
+    )
+    
+    UI.success("✅ Provisioning profiles updated successfully!")
+  end
+  
+  desc "One-time complete setup (dev + dist certificates and profiles)"
+  lane :initial_setup do
+    UI.header("Complete Initial Certificate & Profile Setup")
+    
+    # Setup both development and distribution
+    setup_certificates_dev
+    setup_certificates_dist
+    
+    UI.success("✅ Complete setup finished! Your Mac is ready for builds.")
+    UI.message("You won't need to run this again unless certificates expire.")
+  end
+
+  desc "Build iOS app for development (Phase 2.2)"
+  lane :build_ios_dev do
+    UI.header("iOS Development Build Pipeline")
+    
+    # Use certificates from Phase 2.1 - ensure dev certificates are available
+    # This will automatically sync/create certificates if needed
+    setup_certificates_dev
+    
+    # Use configured settings
+    bundle_id = ENV["GIDERX_BUNDLE_ID"]
+    team_id = ENV["FASTLANE_TEAM_ID"]
+    
+    UI.message("Building iOS app for development...")
+    UI.message("Bundle ID: #{bundle_id}")
+    UI.message("Team ID: #{team_id}")
+    
+    # Configure Xcode project signing settings before build
+    UI.message("🔧 Configuring Xcode project signing...")
+    update_code_signing_settings(
+      use_automatic_signing: false,  # Use manual signing
+      team_id: team_id,
+      code_sign_identity: "iPhone Developer",
+      profile_name: lane_context[SharedValues::MATCH_PROVISIONING_PROFILE_MAPPING][bundle_id],
+      path: "ios/Runner.xcodeproj"
+    )
+    
+    # Ensure build directory exists
+    sh("mkdir -p build/ios")
+    
+    # Clean build directory
+    UI.message("🧹 Cleaning Flutter build cache...")
+    sh("cd .. && flutter clean")
+    
+    # Get Flutter dependencies
+    UI.message("📦 Getting Flutter dependencies...")
+    sh("cd .. && flutter pub get")
+    
+    # Build iOS app in development mode (no codesign - Fastlane will handle it)
+    UI.message("🔨 Building Flutter iOS app...")
+    sh("cd .. && flutter build ios --debug --no-codesign")
+    
+    UI.message("📱 Creating signed IPA with Fastlane...")
+    
+    # Build and sign the app using Xcode
+    build_app(
+      scheme: "Runner",
+      workspace: "ios/Runner.xcworkspace",
+      configuration: "Debug",
+      export_method: "development",
+      export_team_id: team_id,  # Add team ID for export
+      output_directory: "./build/ios",
+      output_name: "giderx-development.ipa",
+      include_bitcode: false,
+      skip_profile_detection: true,  # We explicitly set the profile above
+      clean: false,  # We already cleaned with Flutter
+      silent: false,  # Show output for debugging
+      skip_build_archive: false,
+      skip_codesigning: false  # Ensure code signing happens
+    )
+    
+    UI.success("✅ iOS Development build completed successfully!")
+    UI.message("📦 IPA file: ./build/ios/giderx-development.ipa")
+    
+    # Show file size for verification
+    file_size = sh("ls -lh ./build/ios/giderx-development.ipa | awk '{print $5}'", log: false).strip
+    UI.message("📊 IPA Size: #{file_size}")
+  end
+  
+  desc "Build and deploy iOS app to TestFlight"
+  lane :build do
+    UI.header("iOS Production Build & TestFlight Deployment")
+    
+    # Check if we have the required secrets
+    asc_key_id = ENV["ASC_KEY_ID"]
+    asc_issuer_id = ENV["ASC_ISSUER_ID"] 
+    asc_key_p8 = ENV["ASC_KEY_P8_BASE64"]
+    
+    if asc_key_id.nil? || asc_issuer_id.nil? || asc_key_p8.nil?
+      UI.important("⚠️ Missing App Store Connect API secrets")
+      UI.message("Required secrets:")
+      UI.message("- ASC_KEY_ID: #{asc_key_id ? '✅ Set' : '❌ Missing'}")
+      UI.message("- ASC_ISSUER_ID: #{asc_issuer_id ? '✅ Set' : '❌ Missing'}")
+      UI.message("- ASC_KEY_P8_BASE64: #{asc_key_p8 ? '✅ Set' : '❌ Missing'}")
+      UI.message("Building without deployment for now...")
+      
+      # Build without signing for testing
+      sh("flutter clean")
+      sh("flutter pub get")
+      sh("flutter build ios --no-codesign")
+      UI.success("✅ iOS test build completed (no deployment)")
+    else
+      UI.message("🚀 All secrets available - proceeding with full deployment")
+      deploy_testflight
+    end
+  end
+
+  # ============================================
+  # Phase 2.3: TestFlight Upload
+  # ============================================
+  
+  desc "Build and upload iOS app to TestFlight (Phase 2.3)"
+  lane :deploy_testflight do
+    UI.header("iOS TestFlight Deployment Pipeline")
+    
+    # Version management is now handled by GitHub Actions 
+    UI.message("🔄 Using version from GitHub Actions...")
+    
+    # Step 1: Build the app (reuse our working build_ios_dev but for distribution)
+    UI.message("🔨 Building iOS app for TestFlight...")
+    
+    # Use certificates from Phase 2.1 - ensure dist certificates are available
+    setup_certificates_dist
+    
+    # Use configured settings
+    bundle_id = ENV["GIDERX_BUNDLE_ID"]
+    team_id = ENV["FASTLANE_TEAM_ID"]
+    
+    UI.message("Building iOS app for TestFlight distribution...")
+    UI.message("Bundle ID: #{bundle_id}")
+    UI.message("Team ID: #{team_id}")
+    
+    # Configure Xcode project signing settings for App Store distribution
+    UI.message("🔧 Configuring Xcode project for App Store distribution...")
+    update_code_signing_settings(
+      use_automatic_signing: false,
+      team_id: team_id,
+      code_sign_identity: "iPhone Distribution",  # Use distribution identity
+      profile_name: lane_context[SharedValues::MATCH_PROVISIONING_PROFILE_MAPPING][bundle_id],
+      path: "ios/Runner.xcodeproj"
+    )
+    
+    # Ensure build directory exists
+    sh("mkdir -p build/ios")
+    
+    # Clean build directory
+    UI.message("🧹 Cleaning Flutter build cache...")
+    sh("cd .. && flutter clean")
+    
+    # Get Flutter dependencies
+    UI.message("📦 Getting Flutter dependencies...")
+    sh("cd .. && flutter pub get")
+    
+    # Build iOS app in release mode for App Store
+    UI.message("🔨 Building Flutter iOS app for release...")
+    sh("cd .. && flutter build ios --release --no-codesign")
+    
+    UI.message("📱 Creating signed IPA for TestFlight...")
+    
+    # Build and sign the app for App Store distribution
+    build_app(
+      scheme: "Runner",
+      workspace: "ios/Runner.xcworkspace",
+      configuration: "Release",  # Release configuration for TestFlight
+      export_method: "app-store",  # App Store export method
+      export_team_id: team_id,
+      output_directory: "./build/ios",
+      output_name: "giderx-testflight.ipa",  # Different name for TestFlight
+      include_bitcode: false,
+      skip_profile_detection: true,
+      clean: false,
+      silent: false,
+      skip_build_archive: false,
+      skip_codesigning: false
+    )
+    
+    UI.success("✅ iOS Release build completed successfully!")
+    UI.message("📦 IPA file: ./build/ios/giderx-testflight.ipa")
+    
+    # Show file size for verification
+    file_size = sh("ls -lh ./build/ios/giderx-testflight.ipa | awk '{print $5}'", log: false).strip
+    UI.message("📊 IPA Size: #{file_size}")
+    
+    # Step 2: Upload to TestFlight
+    UI.message("🚀 Uploading to TestFlight...")
+    UI.message("This may take several minutes...")
+    
+    upload_to_testflight(
+      api_key_path: nil,  # Use API key from environment (set by app_store_connect_api_key)
+      ipa: "./build/ios/giderx-testflight.ipa",
+      skip_submission: true,  # Don't auto-submit for review, just upload
+      skip_waiting_for_build_processing: false,  # Wait for processing to complete
+      notify_external_testers: false,  # Don't notify testers yet
+      changelog: "Development build from CI/CD pipeline",  # Basic changelog
+      distribute_external: false,  # Internal testing only for now
+      groups: nil,  # No specific groups for now
+      demo_account_required: false,
+      beta_app_review_info: {
+        contact_email: ENV["APPLE_ID"],  # Use Apple ID as contact email
+        contact_first_name: "Bilal",
+        contact_last_name: "Benli", 
+        contact_phone: "+905555555555",  # Placeholder phone number
+        demo_account_name: nil,
+        demo_account_password: nil,
+        notes: "giderx - Expense tracking and document sharing app for Turkish individuals and SMEs"
+      },
+      localized_app_info: nil,
+      localized_build_info: nil,
+      app_platform: "ios"
+    )
+    
+    UI.success("🎉 TestFlight upload completed successfully!")
+    UI.message("📱 Your app should appear in TestFlight within a few minutes")
+    UI.message("🔗 Check: https://appstoreconnect.apple.com/apps/#{bundle_id}/testflight")
+    
+    # Version management is now handled by GitHub Actions - no restore needed
+  end
+end
+
+platform :android do
+  # ============================================
+  # Secret File Management (Generic for any project)
+  # ============================================
+  
+  desc "Setup Android secrets from environment variables (generic)"
+  lane :setup_secrets do
+    UI.header("Setting up Android secrets from environment variables")
+    
+    require 'base64'
+    require 'json'
+    
+    android_dir = "../android"
+    
+    # Track what secrets were successfully set up
+    secrets_status = {
+      service_account: false,
+      keystore: false,
+      key_properties: false
+    }
+    
+    # 1. Setup Google Play Console service account
+    google_play_json_key = ENV["GOOGLE_PLAY_JSON_KEY"]
+    if google_play_json_key && !google_play_json_key.empty?
+      UI.message("🔑 Setting up Google Play Console service account...")
+      
+      begin
+        # Decode base64 and write to file
+        service_account_content = Base64.decode64(google_play_json_key)
+        service_account_path = "#{android_dir}/play-console-service-account.json"
+        
+        File.write(service_account_path, service_account_content)
+        UI.success("✅ Google Play service account created: #{service_account_path}")
+        
+        # Verify it's valid JSON
+        parsed = JSON.parse(service_account_content)
+        UI.message("   Project ID: #{parsed['project_id']}")
+        UI.message("   Client Email: #{parsed['client_email']}")
+        secrets_status[:service_account] = true
+      rescue => e
+        UI.error("❌ Failed to setup service account: #{e.message}")
+      end
+    else
+      UI.message("⚠️  GOOGLE_PLAY_JSON_KEY environment variable not set")
+    end
+    
+    # 2. Setup Android keystore
+    keystore_base64 = ENV["ANDROID_KEYSTORE_BASE64"]
+    if keystore_base64 && !keystore_base64.empty?
+      UI.message("🔐 Setting up Android keystore...")
+      
+      begin
+        # Decode base64 and write to keystore file
+        keystore_content = Base64.decode64(keystore_base64)
+        keystore_filename = ENV["KEYSTORE_FILENAME"] || "giderx-release-key.jks"
+        keystore_path = "#{android_dir}/#{keystore_filename}"
+        
+        # Backup existing keystore if it exists
+        if File.exist?(keystore_path)
+          UI.message("📦 Backing up existing keystore...")
+          File.rename(keystore_path, "#{keystore_path}.backup")
+        end
+        
+        File.binwrite(keystore_path, keystore_content)
+        UI.success("✅ Android keystore created: #{keystore_path}")
+        
+        # Show keystore size for verification
+        file_size = File.size(keystore_path)
+        UI.message("   Keystore size: #{file_size} bytes")
+        secrets_status[:keystore] = true
+      rescue => e
+        UI.error("❌ Failed to setup keystore: #{e.message}")
+      end
+    else
+      UI.message("⚠️  ANDROID_KEYSTORE_BASE64 environment variable not set - using existing keystore if available")
+      # Check if existing keystore is available
+      keystore_filename = ENV["KEYSTORE_FILENAME"] || "giderx-release-key.jks"
+      keystore_path = "#{android_dir}/#{keystore_filename}"
+      if File.exist?(keystore_path)
+        UI.message("✅ Using existing keystore: #{keystore_path}")
+        secrets_status[:keystore] = true
+      end
+    end
+    
+    # 3. Setup key.properties from individual secrets
+    key_alias = ENV["KEY_ALIAS"] || "giderx"
+    key_password = ENV["KEY_PASSWORD"] || ENV["KEYSTORE_PASSWORD"]
+    keystore_password = ENV["KEYSTORE_PASSWORD"] || ENV["KEY_PASSWORD"]
+    
+    if key_password && keystore_password
+      UI.message("🔧 Creating key.properties file...")
+      
+      begin
+        keystore_filename = ENV["KEYSTORE_FILENAME"] || "giderx-release-key.jks"
+        key_properties_content = <<~PROPERTIES
+          storePassword=#{keystore_password}
+          keyPassword=#{key_password}
+          keyAlias=#{key_alias}
+          storeFile=../#{keystore_filename}
+        PROPERTIES
+        
+        key_properties_path = "#{android_dir}/key.properties"
+        
+        # Backup existing key.properties if it exists
+        if File.exist?(key_properties_path)
+          UI.message("📦 Backing up existing key.properties...")
+          File.rename(key_properties_path, "#{key_properties_path}.backup")
+        end
+        
+        File.write(key_properties_path, key_properties_content)
+        UI.success("✅ key.properties created: #{key_properties_path}")
+        secrets_status[:key_properties] = true
+      rescue => e
+        UI.error("❌ Failed to setup key.properties: #{e.message}")
+      end
+    else
+      UI.message("⚠️  KEY_PASSWORD and KEYSTORE_PASSWORD environment variables not set - using existing key.properties if available")
+      key_properties_path = "#{android_dir}/key.properties"
+      if File.exist?(key_properties_path)
+        UI.message("✅ Using existing key.properties: #{key_properties_path}")
+        secrets_status[:key_properties] = true
+      end
+    end
+    
+    # Summary
+    UI.header("Android Secrets Setup Summary")
+    UI.message("Service Account: #{secrets_status[:service_account] ? '✅ Ready' : '❌ Missing'}")
+    UI.message("Keystore: #{secrets_status[:keystore] ? '✅ Ready' : '❌ Missing'}")
+    UI.message("Key Properties: #{secrets_status[:key_properties] ? '✅ Ready' : '❌ Missing'}")
+    
+    if secrets_status.values.all?
+      UI.success("🎉 All Android secrets are ready!")
+    else
+      UI.important("⚠️ Some secrets are missing - build may work with existing files")
+    end
+    
+    secrets_status
+  end
+  
+  desc "Clean up Android secret files (for security)"
+  lane :cleanup_secrets do
+    UI.header("Cleaning up Android secret files")
+    
+    android_dir = "../android"
+    keystore_filename = ENV["KEYSTORE_FILENAME"] || "giderx-release-key.jks"
+    secret_files = [
+      "#{android_dir}/play-console-service-account.json",
+      "#{android_dir}/#{keystore_filename}",
+      "#{android_dir}/key.properties"
+    ]
+    
+    secret_files.each do |file_path|
+      if File.exist?(file_path)
+        File.delete(file_path)
+        UI.message("🗑️  Deleted: #{file_path}")
+      end
+    end
+    
+    UI.success("✅ Secret files cleaned up")
+  end
+
+  desc "Hello World lane for Android"
+  lane :hello_world do
+    UI.message("Hello World from Android lane! 🎉")
+    UI.message("Running on self-hosted machine")
+    
+    # Show Android environment info
+    UI.message("🤖 Android Environment:")
+    android_home = ENV["ANDROID_HOME"] || ENV["ANDROID_SDK_ROOT"] || "Not set"
+    UI.message("   ANDROID_HOME: #{android_home}")
+    
+    # Check for Flutter Android setup
+    begin
+      flutter_version = sh("cd .. && flutter --version | head -1", log: false).strip
+      UI.message("   Flutter: #{flutter_version}")
+    rescue
+      UI.message("   Flutter: Not available in PATH")
+    end
+    
+    # Check keystore setup
+    keystore_path = "../android/giderx-release-key.jks"
+    if File.exist?(keystore_path)
+      UI.message("   🔑 Keystore: Available (giderx-release-key.jks)")
+    else
+      UI.message("   🔑 Keystore: Not found - run android/generate-keystore.sh")
+    end
+    
+    # Check Play Console service account setup
+    service_account_path = "../android/play-console-service-account.json"
+    if File.exist?(service_account_path)
+      UI.message("   📱 Play Console: Service account configured")
+    else
+      UI.message("   📱 Play Console: Not configured - run android/setup-play-console.sh")
+    end
+  end
+
+  # ============================================
+  # Phase 3.1: Android Signing Setup
+  # ============================================
+  
+  desc "Build Android App Bundle for release (Phase 3.1)"
+  lane :build_android_release do
+    UI.header("Android Release Build Pipeline")
+    
+    # Setup secrets from environment variables if available
+    setup_secrets
+    
+    # Check keystore exists
+    keystore_path = "../android/giderx-release-key.jks"
+    unless File.exist?(keystore_path)
+      UI.user_error!("❌ Keystore not found! Please run: android/generate-keystore.sh or set ANDROID_KEYSTORE_BASE64")
+    end
+    
+    UI.message("🔨 Building Android App Bundle for release...")
+    UI.message("🔑 Using keystore: giderx-release-key.jks")
+    
+    # Clean Flutter project
+    UI.message("🧹 Cleaning Flutter project...")
+    sh("cd .. && flutter clean")
+    
+    # Get Flutter dependencies
+    UI.message("📦 Getting Flutter dependencies...")
+    sh("cd .. && flutter pub get")
+    
+    # Build Android App Bundle using Flutter
+    # This command creates a complete, signed AAB file
+    UI.message("🔨 Building Flutter App Bundle...")
+    sh("cd .. && flutter build appbundle --release")
+    
+    # Verify App Bundle exists
+    aab_path = "../build/app/outputs/bundle/release/app-release.aab"
+    
+    if File.exist?(aab_path)
+      UI.success("✅ Android App Bundle built successfully!")
+      UI.message("📦 AAB file: #{aab_path}")
+      
+      # Show file size for verification
+      file_size = sh("ls -lh '#{aab_path}' | awk '{print $5}'", log: false).strip
+      UI.message("📊 AAB Size: #{file_size}")
+      
+      # Extract and log version information from the AAB
+      UI.message("📱 Extracting version information from AAB...")
+      begin
+        # Get version from pubspec.yaml (source of truth)
+        pubspec_content = File.read("../pubspec.yaml")
+        version_match = pubspec_content.match(/version:\s*(.+)/)
+        if version_match
+          full_version = version_match[1].strip
+          UI.important("📌 Built Version: #{full_version}")
+          
+          # Split version and build number
+          if full_version.include?("+")
+            version_parts = full_version.split("+")
+            version_name = version_parts[0]
+            build_number = version_parts[1]
+            UI.message("   Version Name: #{version_name}")
+            UI.message("   Build Number: #{build_number}")
+          end
+        end
+        
+        # Also try to get version info using aapt2 if available
+        if system("which aapt2 > /dev/null 2>&1")
+          version_info = sh("aapt2 dump badging '#{aab_path}' | grep -E 'versionCode|versionName' || true", log: false).strip
+          UI.message("   AAB Info: #{version_info}") unless version_info.empty?
+        end
+      rescue => e
+        UI.message("   Could not extract detailed version info: #{e.message}")
+      end
+    else
+      UI.user_error!("❌ App Bundle build failed - file not found at: #{aab_path}")
+    end
+  end
+
+  desc "Build and deploy Android app to Play Store"
+  lane :build do
+    UI.header("Android Production Build & Play Store Deployment")
+    
+    # Check if we have the required secrets
+    play_json = ENV["GOOGLE_PLAY_JSON_KEY"]
+    keystore_base64 = ENV["ANDROID_KEYSTORE_BASE64"]
+    keystore_pass = ENV["KEYSTORE_PASSWORD"]
+    key_pass = ENV["KEY_PASSWORD"]
+    key_alias = ENV["KEY_ALIAS"]
+    
+    if play_json.nil? || keystore_base64.nil? || keystore_pass.nil? || key_pass.nil? || key_alias.nil?
+      UI.important("⚠️ Missing Android deployment secrets")
+      UI.message("Required secrets:")
+      UI.message("- GOOGLE_PLAY_JSON_KEY: #{play_json ? '✅ Set' : '❌ Missing'}")
+      UI.message("- ANDROID_KEYSTORE_BASE64: #{keystore_base64 ? '✅ Set' : '❌ Missing'}")
+      UI.message("- KEYSTORE_PASSWORD: #{keystore_pass ? '✅ Set' : '❌ Missing'}")
+      UI.message("- KEY_PASSWORD: #{key_pass ? '✅ Set' : '❌ Missing'}")
+      UI.message("- KEY_ALIAS: #{key_alias ? '✅ Set' : '❌ Missing'}")
+      UI.message("Building release AAB without signing for testing...")
+      
+      # Build release AAB without signing (for consistency with signed build)
+      # This will fail if keystore is missing, but that's expected
+      sh("cd .. && flutter clean")
+      sh("cd .. && flutter pub get") 
+      
+      # Try to build release AAB, fall back to debug if signing fails
+      begin
+        sh("cd .. && flutter build appbundle --release")
+        UI.success("✅ Android release AAB built (unsigned)")
+      rescue => e
+        UI.message("⚠️ Release build failed (likely missing keystore), building debug APK instead")
+        sh("cd .. && flutter build apk --debug")
+        UI.success("✅ Android debug APK built (no deployment)")
+      end
+    else
+      UI.message("🚀 All secrets available - proceeding with full deployment")
+      build_android_release
+    end
+  end
+
+  # ============================================
+  # Phase 3.2: Play Console Integration
+  # ============================================
+  
+  desc "Deploy existing AAB to Play Store Internal Testing (CI/CD optimized)"
+  lane :deploy_internal do
+    UI.header("Play Store Internal Testing Deployment")
+    
+    UI.message("📁 Current directory: #{Dir.pwd}")
+    
+    # Simplified AAB discovery - check standard Flutter output paths
+    possible_paths = [
+      "../build/app/outputs/bundle/release/app-release.aab",
+      "../build/app/outputs/bundle/release/app.aab"
+    ]
+    
+    aab_path = nil
+    UI.message("🔍 Searching for AAB file...")
+    
+    possible_paths.each do |path|
+      absolute_path = File.expand_path(path)
+      UI.message("   Checking: #{absolute_path}")
+      if File.exist?(absolute_path)
+        aab_path = absolute_path
+        UI.message("   ✅ Found AAB!")
+        break
+      else
+        UI.message("   ❌ Not found")
+      end
+    end
+    
+    unless aab_path
+      UI.error("❌ AAB file not found!")
+      UI.message("📂 Debugging build directory...")
+      
+      # List build directory contents for debugging
+      build_dir = File.expand_path("../build/app/outputs/bundle/release")
+      if Dir.exist?(build_dir)
+        UI.message("📂 Contents of #{build_dir}:")
+        Dir.entries(build_dir).each do |entry|
+          next if entry.start_with?(".")
+          full_path = File.join(build_dir, entry)
+          UI.message("  - #{entry} (#{File.exist?(full_path) ? 'exists' : 'missing'})")
+        end
+      else
+        UI.error("❌ Build directory doesn't exist: #{build_dir}")
+      end
+      
+      UI.user_error!("AAB file not found! Please run 'flutter build appbundle --release' first")
+    end
+    
+    absolute_aab_path = aab_path
+    
+    # Get version info for logging
+    pubspec_content = File.read("../pubspec.yaml")
+    version_match = pubspec_content.match(/version:\s*(.+)/)
+    if version_match
+      full_version = version_match[1].strip
+      UI.important("📌 Deploying Version: #{full_version}")
+    end
+    
+    # Show AAB info
+    file_size = sh("ls -lh '#{absolute_aab_path}' | awk '{print $5}'", log: false).strip
+    UI.message("📦 AAB to deploy: #{absolute_aab_path}")
+    UI.message("📊 AAB Size: #{file_size}")
+    
+    # Determine authentication method
+    service_account_path = "../android/play-console-service-account.json"
+    json_key_data = ENV["SUPPLY_JSON_KEY_DATA"] || ENV["GOOGLE_PLAY_JSON_KEY"]
+    
+    # Prepare upload parameters - AAB path will be set via SUPPLY_AAB environment variable
+    upload_params = {
+      package_name: "com.giderx.app",
+      track: "internal",
+      release_status: "draft",  # Create as draft for manual review
+      skip_upload_apk: true,
+      skip_upload_metadata: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true,
+      skip_upload_changelogs: true,
+      changes_not_sent_for_review: true  # Don't auto-submit for review
+    }
+    
+    # Use json_key_data if available (CI/CD with base64 encoded secret)
+    if json_key_data && !json_key_data.empty?
+      UI.message("🔑 Using JSON key data from environment variable")
+      
+      # Check if it's base64 encoded (GitHub Actions secret)
+      begin
+        require 'base64'
+        require 'json'
+        
+        # Try to decode from base64
+        decoded_json = Base64.decode64(json_key_data)
+        
+        # Validate it's valid JSON
+        JSON.parse(decoded_json)
+        
+        # Use the decoded JSON directly
+        upload_params[:json_key_data] = decoded_json
+        UI.message("✅ Using decoded service account JSON from environment")
+      rescue => e
+        # If decode fails, assume it's already plain JSON
+        UI.message("📝 Using plain JSON from environment (not base64)")
+        upload_params[:json_key_data] = json_key_data
+      end
+    elsif File.exist?(service_account_path)
+      # Use file if it exists (local development or file created by CI)
+      UI.message("📁 Using service account JSON file: #{service_account_path}")
+      upload_params[:json_key] = service_account_path
+    else
+      UI.user_error!("❌ No Play Console authentication found! Set GOOGLE_PLAY_JSON_KEY secret or provide service account file")
+    end
+    
+    # Set SUPPLY_AAB environment variable for Fastlane to auto-detect
+    ENV["SUPPLY_AAB"] = absolute_aab_path
+    UI.message("🔧 Set SUPPLY_AAB environment variable: #{ENV["SUPPLY_AAB"]}")
+    
+    # Upload to Play Store Internal Testing
+    UI.message("🚀 Uploading to Play Store Internal Testing...")
+    UI.message("📱 Package: com.giderx.app")
+    
+    # Debug: Show final upload parameters
+    UI.message("🔧 Upload parameters:")
+    upload_params.each do |key, value|
+      if key == :json_key_data
+        UI.message("   #{key}: [REDACTED - #{value.length} characters]")
+      else
+        UI.message("   #{key}: #{value}")
+      end
+    end
+    
+    begin
+      upload_to_play_store(upload_params)
+      
+      UI.success("🎉 AAB uploaded to Play Store Internal Testing!")
+      UI.important("📋 Next Steps:")
+      UI.message("1. Go to Play Console: https://play.google.com/console")
+      UI.message("2. Navigate to Testing → Internal testing")
+      UI.message("3. Review the draft release")
+      UI.message("4. Click 'Review release' and then 'Start rollout to Internal testing'")
+      UI.message("5. Share the testing link with your testers")
+      
+      # Log the uploaded version for CI/CD tracking
+      UI.success("✅ Successfully deployed version #{full_version} to Play Store Internal Testing")
+      
+    rescue => e
+      UI.error("❌ Play Store upload failed: #{e.message}")
+      UI.message("Common issues:")
+      UI.message("- Check if the app exists in Play Console")
+      UI.message("- Verify the package name matches: com.giderx.app")
+      UI.message("- Ensure the service account has proper permissions")
+      UI.message("- Check if this is the first upload (may need initial manual upload)")
+      UI.message("- Verify the JSON key is valid and base64 encoded in GitHub secrets")
+      raise e
+    end
+  end
+  
+  desc "Upload Android App Bundle to Play Console Internal Testing (Phase 3.2)"
+  lane :deploy_play_console_internal do
+    UI.header("Play Console Internal Testing Deployment")
+    
+    # Version management is now handled by GitHub Actions
+    UI.message("🔄 Using version from GitHub Actions...")
+    
+    # Setup secrets
+    setup_secrets
+    
+    # Clean and build
+    UI.message("🧹 Cleaning project...")
+    sh("cd .. && flutter clean")
+    
+    UI.message("📦 Getting dependencies...")
+    sh("cd .. && flutter pub get")
+    
+    UI.message("🔨 Building App Bundle...")
+    sh("cd .. && flutter build appbundle --release")
+    
+    # Find the AAB file
+    UI.message("🔍 Locating AAB file...")
+    aab_path = nil
+    possible_paths = [
+      "../build/app/outputs/bundle/release/app-release.aab",
+      "../../build/app/outputs/bundle/release/app-release.aab",
+      "../build/app/outputs/bundle/release/app.aab"
+    ]
+    
+    possible_paths.each do |path|
+      if File.exist?(path)
+        aab_path = path
+        UI.message("✅ Found AAB at: #{path}")
+        break
+      end
+    end
+    
+    unless aab_path && File.exist?(aab_path)
+      UI.user_error!("❌ AAB file not found! Build may have failed.")
+    end
+    
+    absolute_aab_path = File.expand_path(aab_path)
+    UI.message("📍 Using AAB: #{absolute_aab_path}")
+    
+    # Upload to Play Store
+    UI.message("🚀 Uploading to Play Console Internal Testing...")
+    upload_to_play_store(
+      json_key: "../android/play-console-service-account.json",
+      package_name: "com.giderx.app",
+      track: "internal",
+      release_status: "draft",
+      aab: absolute_aab_path,
+      skip_upload_apk: true,
+      skip_upload_metadata: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true,
+      skip_upload_changelogs: true
+    )
+    
+    UI.success("🎉 App Bundle uploaded to Play Console Internal Testing!")
+    UI.message("📱 Your app should appear in Play Console within a few minutes")
+    UI.message("🔗 Check: https://play.google.com/console/u/0/developers/")
+    UI.message("📋 Next Steps:")
+    UI.message("   1. Go to Play Console → Testing → Internal testing")
+    UI.message("   2. Review and publish the draft release")
+    UI.message("   3. Add internal testers to try the app")
+    
+    # Version management is now handled by GitHub Actions - no restore needed
+  end
+  
+  desc "Upload Android App Bundle to Play Console Production (Phase 3.3)"
+  lane :deploy_play_console_production do
+    UI.header("Play Console Production Deployment")
+    
+    # Version management is now handled by GitHub Actions
+    UI.message("🔄 Using version from GitHub Actions...")
+    
+    # Setup secrets
+    setup_secrets
+    
+    # Clean and build
+    UI.message("🧹 Cleaning project...")
+    sh("cd .. && flutter clean")
+    
+    UI.message("📦 Getting dependencies...")
+    sh("cd .. && flutter pub get")
+    
+    UI.message("🔨 Building App Bundle...")
+    sh("cd .. && flutter build appbundle --release")
+    
+    # Find the AAB file
+    UI.message("🔍 Locating AAB file...")
+    aab_path = nil
+    possible_paths = [
+      "../build/app/outputs/bundle/release/app-release.aab",
+      "../../build/app/outputs/bundle/release/app-release.aab",
+      "../build/app/outputs/bundle/release/app.aab"
+    ]
+    
+    possible_paths.each do |path|
+      if File.exist?(path)
+        aab_path = path
+        UI.message("✅ Found AAB at: #{path}")
+        break
+      end
+    end
+    
+    unless aab_path && File.exist?(aab_path)
+      UI.user_error!("❌ AAB file not found! Build may have failed.")
+    end
+    
+    absolute_aab_path = File.expand_path(aab_path)
+    UI.message("📍 Using AAB: #{absolute_aab_path}")
+    
+    # Set SUPPLY_AAB environment variable for Fastlane
+    ENV["SUPPLY_AAB"] = absolute_aab_path
+    
+    # Upload to Play Store Production
+    UI.message("🚀 Uploading to Play Console Production...")
+    
+    # Use environment variable if available, otherwise use file
+    json_key_data = ENV["SUPPLY_JSON_KEY_DATA"] || ENV["GOOGLE_PLAY_JSON_KEY"]
+    
+    upload_to_play_store(
+      json_key_data: json_key_data ? Base64.decode64(json_key_data) : nil,
+      json_key: json_key_data ? nil : "../android/play-console-service-account.json",
+      package_name: "com.giderx.app",
+      track: "production",
+      release_status: "draft",
+      aab: absolute_aab_path,
+      skip_upload_apk: true
+    )
+    
+    UI.success("🎉 App Bundle uploaded to Play Console Production track!")
+    UI.message("🔗 Review at: https://play.google.com/console/")
+    
+    # Version management is now handled by GitHub Actions - no restore needed
+  end
+end
+
+desc "Cross-platform Hello World"
+lane :hello do
+  UI.message("Hello from Fastlane! 🚀")
+  UI.message("Flutter project: giderx")
+  
+  # Read version from pubspec.yaml
+  pubspec_path = "../pubspec.yaml"
+  pubspec_content = File.read(pubspec_path)
+  version_match = pubspec_content.match(/version:\s*(.+)/)
+  
+  if version_match
+    current_version = version_match[1].strip
+    UI.message("Current version: #{current_version}")
+    
+    # Extract version number and build number
+    if current_version.include?("+")
+      version_parts = current_version.split("+")
+      version_name = version_parts[0]
+      build_number = version_parts[1]
+      UI.message("Version name: #{version_name}")
+      UI.message("Build number: #{build_number}")
+    else
+      UI.message("Version: #{current_version} (no build number)")
+    end
+  else
+    UI.error("Could not read version from pubspec.yaml")
+  end
+  
+  # Read Dart SDK requirement
+  sdk_match = pubspec_content.match(/sdk:\s*['"^~>=<]*([0-9.]+)/)
+  if sdk_match
+    dart_sdk = sdk_match[1]
+    UI.message("Dart SDK requirement: #{dart_sdk}")
+  end
+end
+
+# ============================================
+# Version Management Lanes
+# ============================================
+
+desc "Show current version"
+lane :version do
+  version_info = get_flutter_version(pubspec_path: "../pubspec.yaml")
+  
+  UI.header("Current Version Information")
+  UI.message("Version: #{version_info[:version]}")
+  UI.message("Build Number: #{version_info[:build_number]}")
+  UI.message("Full Version: #{version_info[:full_version]}")
+  UI.message("")
+  UI.message("Semantic Version Breakdown:")
+  UI.message("  Major: #{version_info[:major]}")
+  UI.message("  Minor: #{version_info[:minor]}")
+  UI.message("  Patch: #{version_info[:patch]}")
+end
+
+desc "Bump patch version (0.0.1 -> 0.0.2)"
+lane :bump_patch do
+  bump_version(type: "patch")
+end
+
+desc "Bump minor version (0.0.1 -> 0.1.0)"
+lane :bump_minor do
+  bump_version(type: "minor")
+end
+
+desc "Bump major version (0.0.1 -> 1.0.0)"
+lane :bump_major do
+  bump_version(type: "major")
+end
+
+desc "Bump build number only"
+lane :bump_build do
+  bump_version(type: "build")
+end
+
+# Helper method for version bumping
+def bump_version(type:)
+  # Get current version for comparison
+  current = get_flutter_version(pubspec_path: "../pubspec.yaml")
+  
+  UI.header("Version Bump: #{type.capitalize}")
+  UI.message("Current version: #{current[:full_version]}")
+  
+  # Bump the version
+  result = version_manager(
+    pubspec_path: "../pubspec.yaml",
+    bump_type: type
+  )
+  
+  UI.success("✅ Version bumped successfully!")
+  UI.message("Old version: #{result[:old_version]}")
+  UI.message("New version: #{result[:new_version]}")
+  UI.message("Build number: #{result[:build_number]}")
+  
+  # Create VERSION file for CI/CD
+  File.write("../VERSION", result[:new_version])
+  UI.message("VERSION file updated")
+  
+  # Git operations
+  if UI.confirm("Do you want to commit the version change?")
+    git_add(path: ["../pubspec.yaml", "../VERSION"])
+    git_commit(
+      path: ["../pubspec.yaml", "../VERSION"],
+      message: "chore: bump version to #{result[:new_version]}"
+    )
+    UI.success("Changes committed")
+    
+    # Create git tag
+    if UI.confirm("Do you want to create a git tag?")
+      tag_name = "v#{result[:version_string]}"
+      add_git_tag(
+        tag: tag_name,
+        message: "Release version #{result[:version_string]}"
+      )
+      UI.success("Git tag '#{tag_name}' created")
+      
+      if UI.confirm("Do you want to push the tag to origin?")
+        push_git_tags(tag: tag_name)
+        UI.success("Tag pushed to origin")
+      end
+    end
+  end
+  
+  result
+end
+
+desc "Set specific version"
+lane :set_version do |options|
+  version = options[:version]
+  
+  unless version
+    version = UI.input("Enter new version (e.g., 1.2.3): ")
+  end
+  
+  # Validate version format
+  unless version.match(/^\d+\.\d+\.\d+$/)
+    UI.user_error!("Invalid version format. Use X.Y.Z format (e.g., 1.2.3)")
+  end
+  
+  require 'yaml'
+  
+  # Parse version
+  parts = version.split('.')
+  major = parts[0].to_i
+  minor = parts[1].to_i
+  patch = parts[2].to_i
+  
+  # Calculate build number
+  build_number = (major * 10000) + (minor * 100) + patch
+  full_version = "#{version}+#{build_number}"
+  
+  # Update pubspec.yaml
+  pubspec_path = "../pubspec.yaml"
+  pubspec = YAML.load_file(pubspec_path)
+  pubspec['version'] = full_version
+  File.write(pubspec_path, pubspec.to_yaml)
+  
+  UI.success("Version set to: #{full_version}")
+  
+  # Update VERSION file
+  File.write("../VERSION", full_version)
+end
+
+# ============================================
+# CI/CD Automation Lanes (No Prompts)
+# ============================================
+
+desc "CI: Bump patch version automatically"
+lane :ci_bump_patch do
+  ci_version_bump(
+    bump_type: "patch",
+    auto_commit: true,
+    auto_tag: true,
+    push_tags: false
+  )
+end
+
+desc "CI: Bump minor version automatically"
+lane :ci_bump_minor do
+  ci_version_bump(
+    bump_type: "minor",
+    auto_commit: true,
+    auto_tag: true,
+    push_tags: false
+  )
+end
+
+desc "CI: Bump major version automatically"
+lane :ci_bump_major do
+  ci_version_bump(
+    bump_type: "major",
+    auto_commit: true,
+    auto_tag: true,
+    push_tags: false
+  )
+end
+
+desc "CI: Bump version for release (with tag push)"
+lane :ci_release do |options|
+  bump_type = options[:type] || "patch"
+  
+  result = ci_version_bump(
+    bump_type: bump_type,
+    auto_commit: true,
+    auto_tag: true,
+    push_tags: true
+  )
+  
+  UI.header("Release Complete")
+  UI.success("Version: #{result[:new_version]}")
+  UI.success("Tag: #{result[:tag]}")
+  
+  result
+end

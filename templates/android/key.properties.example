@@ -1,0 +1,14 @@
+# Android Signing Configuration Template
+# Copy this file to key.properties and update with your actual values
+# NEVER commit key.properties to version control!
+
+storePassword=YOUR_KEYSTORE_PASSWORD
+keyPassword=YOUR_KEY_PASSWORD
+keyAlias=YOUR_KEY_ALIAS
+storeFile=YOUR_KEYSTORE_FILE.jks
+
+# These values should be stored as GitHub Secrets:
+# - KEYSTORE_PASSWORD
+# - KEY_PASSWORD
+# - KEY_ALIAS
+# - ANDROID_KEYSTORE_BASE64 (base64 encoded keystore file)

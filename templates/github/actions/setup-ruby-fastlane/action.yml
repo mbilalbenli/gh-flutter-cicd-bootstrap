@@ -1,0 +1,340 @@
+name: 'Setup Ruby and Fastlane Smart'
+description: 'Smart Ruby/Fastlane setup with version checking for self-hosted M4 Mac mini'
+author: 'giderx'
+
+inputs:
+  working-directory:
+    description: 'Working directory for bundle operations'
+    required: false
+    default: '.'
+  ruby-version:
+    description: 'Ruby version (can be major like "3" or full like "3.2.2")'
+    required: false
+    default: ''  # Will auto-detect from .ruby-version or use system Ruby
+
+outputs:
+  ruby-version:
+    description: 'Active Ruby version'
+    value: ${{ steps.version-check.outputs.ruby-version }}
+  bundler-version:
+    description: 'Active Bundler version'
+    value: ${{ steps.version-check.outputs.bundler-version }}
+  fastlane-version:
+    description: 'Active Fastlane version'
+    value: ${{ steps.version-check.outputs.fastlane-version }}
+  ruby-path:
+    description: 'Ruby installation path'
+    value: ${{ steps.version-check.outputs.ruby-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 🔍 Detect Required Ruby Version
+      id: detect-version
+      shell: bash
+      run: |
+        echo "🔍 Detecting Ruby version requirements..."
+        
+        WORK_DIR="${{ inputs.working-directory }}"
+        if [ "$WORK_DIR" != "." ] && [ -n "$WORK_DIR" ]; then
+          cd "$WORK_DIR"
+        fi
+        
+        # Priority: input > .ruby-version > Gemfile > system default
+        REQUIRED_RUBY="${{ inputs.ruby-version }}"
+        
+        if [ -z "$REQUIRED_RUBY" ]; then
+          if [ -f ".ruby-version" ]; then
+            REQUIRED_RUBY=$(cat .ruby-version | tr -d '\n\r ')
+            echo "📋 Found .ruby-version: $REQUIRED_RUBY"
+          elif [ -f "Gemfile" ]; then
+            # Check if Gemfile specifies Ruby version
+            RUBY_FROM_GEMFILE=$(grep -E "^ruby ['\"]" Gemfile | sed -E "s/ruby ['\"]([^'\"]+).*/\1/" || echo "")
+            if [ -n "$RUBY_FROM_GEMFILE" ]; then
+              REQUIRED_RUBY="$RUBY_FROM_GEMFILE"
+              echo "📋 Found Ruby version in Gemfile: $REQUIRED_RUBY"
+            else
+              # Default to Ruby 3 for Fastlane compatibility
+              REQUIRED_RUBY="3"
+              echo "📋 No Ruby version specified, defaulting to: $REQUIRED_RUBY"
+            fi
+          else
+            REQUIRED_RUBY="3"
+            echo "📋 Using default Ruby: $REQUIRED_RUBY"
+          fi
+        fi
+        
+        echo "required-ruby=$REQUIRED_RUBY" >> $GITHUB_OUTPUT
+        echo "📌 Required Ruby: $REQUIRED_RUBY"
+    
+    - name: 🔎 Check Current Ruby/Bundler/Fastlane
+      id: version-check
+      shell: bash
+      run: |
+        echo "🔎 Checking current Ruby environment..."
+        
+        REQUIRED_RUBY="${{ steps.detect-version.outputs.required-ruby }}"
+        
+        # Check all Ruby installations on macOS (system, homebrew, rbenv, rvm)
+        echo "📊 Checking Ruby installations on macOS..."
+        
+        # Check for rbenv
+        if command -v rbenv &> /dev/null; then
+          echo "✅ rbenv detected"
+          eval "$(rbenv init -)"
+          RUBY_MANAGER="rbenv"
+        # Check for rvm
+        elif [ -s "$HOME/.rvm/scripts/rvm" ]; then
+          echo "✅ rvm detected"
+          source "$HOME/.rvm/scripts/rvm"
+          RUBY_MANAGER="rvm"
+        # Check for homebrew Ruby
+        elif [ -d "/opt/homebrew/opt/ruby/bin" ]; then
+          echo "✅ Homebrew Ruby detected"
+          export PATH="/opt/homebrew/opt/ruby/bin:$PATH"
+          RUBY_MANAGER="homebrew"
+        else
+          echo "📌 Using system Ruby"
+          RUBY_MANAGER="system"
+        fi
+        
+        # Get current Ruby version
+        if command -v ruby &> /dev/null; then
+          CURRENT_RUBY=$(ruby --version | sed -E 's/ruby ([0-9.]+).*/\1/')
+          RUBY_PATH=$(which ruby)
+          echo "✅ Ruby found: $CURRENT_RUBY"
+          echo "📍 Ruby path: $RUBY_PATH"
+          
+          # Check if current Ruby satisfies requirement
+          if [[ "$REQUIRED_RUBY" =~ ^[0-9]+$ ]]; then
+            # Major version only (e.g., "3")
+            CURRENT_MAJOR=$(echo "$CURRENT_RUBY" | cut -d. -f1)
+            if [ "$CURRENT_MAJOR" = "$REQUIRED_RUBY" ]; then
+              echo "✅ Ruby $CURRENT_MAJOR.x matches requirement"
+              NEEDS_RUBY_INSTALL="false"
+            else
+              echo "⚠️ Ruby version mismatch: need $REQUIRED_RUBY.x, have $CURRENT_RUBY"
+              NEEDS_RUBY_INSTALL="true"
+            fi
+          elif [[ "$REQUIRED_RUBY" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            # Full version (e.g., "3.2.2" or "3.2")
+            if [ "$CURRENT_RUBY" = "$REQUIRED_RUBY" ]; then
+              echo "✅ Ruby version exact match: $CURRENT_RUBY"
+              NEEDS_RUBY_INSTALL="false"
+            else
+              # Check if current is >= required
+              CURRENT_PARTS=(${CURRENT_RUBY//./ })
+              REQUIRED_PARTS=(${REQUIRED_RUBY//./ })
+              
+              if [ "${CURRENT_PARTS[0]}" -gt "${REQUIRED_PARTS[0]}" ] || \
+                 ([ "${CURRENT_PARTS[0]}" -eq "${REQUIRED_PARTS[0]}" ] && [ "${CURRENT_PARTS[1]:-0}" -gt "${REQUIRED_PARTS[1]:-0}" ]) || \
+                 ([ "${CURRENT_PARTS[0]}" -eq "${REQUIRED_PARTS[0]}" ] && [ "${CURRENT_PARTS[1]:-0}" -eq "${REQUIRED_PARTS[1]:-0}" ] && [ "${CURRENT_PARTS[2]:-0}" -ge "${REQUIRED_PARTS[2]:-0}" ]); then
+                echo "✅ Ruby $CURRENT_RUBY satisfies >= $REQUIRED_RUBY"
+                NEEDS_RUBY_INSTALL="false"
+              else
+                echo "⚠️ Ruby version too old: need >= $REQUIRED_RUBY, have $CURRENT_RUBY"
+                NEEDS_RUBY_INSTALL="true"
+              fi
+            fi
+          else
+            echo "📌 Using current Ruby: $CURRENT_RUBY"
+            NEEDS_RUBY_INSTALL="false"
+          fi
+        else
+          echo "❌ Ruby not found"
+          CURRENT_RUBY=""
+          RUBY_PATH=""
+          NEEDS_RUBY_INSTALL="true"
+        fi
+        
+        # Check Bundler
+        if command -v bundle &> /dev/null; then
+          CURRENT_BUNDLER=$(bundle --version | sed -E 's/Bundler version ([0-9.]+).*/\1/')
+          echo "✅ Bundler found: $CURRENT_BUNDLER"
+          NEEDS_BUNDLER_INSTALL="false"
+        else
+          echo "⚠️ Bundler not found"
+          CURRENT_BUNDLER=""
+          NEEDS_BUNDLER_INSTALL="true"
+        fi
+        
+        # Check Fastlane (if Gemfile.lock exists)
+        WORK_DIR="${{ inputs.working-directory }}"
+        if [ "$WORK_DIR" != "." ] && [ -n "$WORK_DIR" ]; then
+          cd "$WORK_DIR"
+        fi
+        
+        if [ -f "Gemfile.lock" ]; then
+          CURRENT_FASTLANE=$(grep "^    fastlane" Gemfile.lock | sed -E 's/.*\(([0-9.]+)\).*/\1/' || echo "")
+          if [ -n "$CURRENT_FASTLANE" ]; then
+            echo "✅ Fastlane in Gemfile.lock: $CURRENT_FASTLANE"
+          else
+            echo "⚠️ Fastlane not in Gemfile.lock"
+          fi
+        else
+          echo "📌 No Gemfile.lock found"
+          CURRENT_FASTLANE=""
+        fi
+        
+        # Output all versions
+        echo "needs-ruby-install=$NEEDS_RUBY_INSTALL" >> $GITHUB_OUTPUT
+        echo "needs-bundler-install=$NEEDS_BUNDLER_INSTALL" >> $GITHUB_OUTPUT
+        echo "ruby-version=$CURRENT_RUBY" >> $GITHUB_OUTPUT
+        echo "bundler-version=$CURRENT_BUNDLER" >> $GITHUB_OUTPUT
+        echo "fastlane-version=$CURRENT_FASTLANE" >> $GITHUB_OUTPUT
+        echo "ruby-path=$RUBY_PATH" >> $GITHUB_OUTPUT
+        echo "ruby-manager=$RUBY_MANAGER" >> $GITHUB_OUTPUT
+    
+    - name: 💎 Install/Switch Ruby Version (if needed)
+      if: steps.version-check.outputs.needs-ruby-install == 'true'
+      shell: bash
+      run: |
+        echo "💎 Installing/Switching Ruby version..."
+        
+        REQUIRED_RUBY="${{ steps.detect-version.outputs.required-ruby }}"
+        RUBY_MANAGER="${{ steps.version-check.outputs.ruby-manager }}"
+        
+        # For self-hosted M4 Mac mini, prefer rbenv or rvm if available
+        if [ "$RUBY_MANAGER" = "rbenv" ]; then
+          echo "📦 Using rbenv to install Ruby $REQUIRED_RUBY"
+          eval "$(rbenv init -)"
+          
+          # Check if version is already installed
+          if rbenv versions | grep -q "$REQUIRED_RUBY"; then
+            echo "✅ Ruby $REQUIRED_RUBY already installed, switching..."
+            rbenv local "$REQUIRED_RUBY"
+          else
+            echo "📥 Installing Ruby $REQUIRED_RUBY..."
+            rbenv install "$REQUIRED_RUBY"
+            rbenv local "$REQUIRED_RUBY"
+          fi
+          
+          rbenv rehash
+          
+        elif [ "$RUBY_MANAGER" = "rvm" ]; then
+          echo "📦 Using rvm to install Ruby $REQUIRED_RUBY"
+          source "$HOME/.rvm/scripts/rvm"
+          
+          rvm install "$REQUIRED_RUBY"
+          rvm use "$REQUIRED_RUBY"
+          
+        elif [ "$RUBY_MANAGER" = "homebrew" ] || [ "$RUBY_MANAGER" = "system" ]; then
+          echo "📦 Installing Ruby via Homebrew..."
+          
+          # Ensure Homebrew is up to date
+          if command -v brew &> /dev/null; then
+            # Install specific Ruby version
+            if [[ "$REQUIRED_RUBY" =~ ^[0-9]+$ ]]; then
+              brew install "ruby@$REQUIRED_RUBY" || brew upgrade "ruby@$REQUIRED_RUBY"
+              export PATH="/opt/homebrew/opt/ruby@$REQUIRED_RUBY/bin:$PATH"
+            else
+              brew install ruby || brew upgrade ruby
+              export PATH="/opt/homebrew/opt/ruby/bin:$PATH"
+            fi
+          else
+            echo "❌ Homebrew not found. Please install Ruby manually."
+            exit 1
+          fi
+        fi
+        
+        # Verify installation
+        INSTALLED_RUBY=$(ruby --version | sed -E 's/ruby ([0-9.]+).*/\1/')
+        echo "✅ Ruby installed: $INSTALLED_RUBY"
+    
+    - name: 💎 Install/Update Bundler (if needed)
+      if: steps.version-check.outputs.needs-bundler-install == 'true'
+      shell: bash
+      run: |
+        echo "💎 Installing Bundler..."
+        
+        # Use gem to install bundler
+        gem install bundler --no-document
+        
+        # Verify installation
+        BUNDLER_VERSION=$(bundle --version | sed -E 's/Bundler version ([0-9.]+).*/\1/')
+        echo "✅ Bundler installed: $BUNDLER_VERSION"
+    
+    - name: 📦 Smart Bundle Install
+      shell: bash
+      run: |
+        echo "📦 Managing bundle dependencies..."
+        
+        WORK_DIR="${{ inputs.working-directory }}"
+        if [ "$WORK_DIR" != "." ] && [ -n "$WORK_DIR" ]; then
+          cd "$WORK_DIR"
+          echo "📁 Working in: $WORK_DIR"
+        fi
+        
+        if [ ! -f "Gemfile" ]; then
+          echo "⚠️ No Gemfile found, skipping bundle install"
+          exit 0
+        fi
+        
+        # Check if bundle is already up to date
+        if [ -f "Gemfile.lock" ]; then
+          echo "📋 Checking if bundle needs update..."
+          
+          # Check if all gems are installed
+          if bundle check &> /dev/null; then
+            echo "✅ Bundle is already up to date, skipping install"
+          else
+            echo "📥 Installing missing gems..."
+            bundle install --jobs 4 --retry 3
+            echo "✅ Bundle dependencies installed"
+          fi
+        else
+          echo "📥 First time bundle install..."
+          bundle install --jobs 4 --retry 3
+          echo "✅ Bundle dependencies installed"
+        fi
+    
+    - name: 🚀 Verify Fastlane Setup
+      shell: bash
+      run: |
+        echo "🚀 Verifying Fastlane setup..."
+        
+        WORK_DIR="${{ inputs.working-directory }}"
+        if [ "$WORK_DIR" != "." ] && [ -n "$WORK_DIR" ]; then
+          cd "$WORK_DIR"
+        fi
+        
+        if [ -f "Gemfile" ] && grep -q "fastlane" Gemfile; then
+          # Get Fastlane version
+          FASTLANE_VERSION=$(bundle exec fastlane --version 2>/dev/null | grep "fastlane [0-9]" | sed -E 's/fastlane ([0-9.]+).*/\1/' || echo "unknown")
+          
+          if [ "$FASTLANE_VERSION" != "unknown" ]; then
+            echo "✅ Fastlane ready: $FASTLANE_VERSION"
+            
+            # Show available lanes
+            echo ""
+            echo "📋 Available Fastlane lanes:"
+            bundle exec fastlane lanes 2>/dev/null || echo "  (Could not list lanes)"
+          else
+            echo "❌ Fastlane not properly installed"
+            exit 1
+          fi
+        else
+          echo "⚠️ Fastlane not in Gemfile"
+        fi
+    
+    - name: 📊 Export Final Environment
+      shell: bash
+      run: |
+        echo "📊 Ruby/Fastlane Environment Summary:"
+        echo "================================================"
+        
+        RUBY_VERSION=$(ruby --version | sed -E 's/ruby ([0-9.]+).*/\1/')
+        BUNDLER_VERSION=$(bundle --version | sed -E 's/Bundler version ([0-9.]+).*/\1/')
+        GEM_PATH=$(gem env gemdir)
+        
+        echo "Ruby: $RUBY_VERSION"
+        echo "Bundler: $BUNDLER_VERSION"
+        echo "Gem Path: $GEM_PATH"
+        echo "Ruby Path: $(which ruby)"
+        
+        # Export for other steps
+        echo "RUBY_VERSION=$RUBY_VERSION" >> $GITHUB_ENV
+        echo "BUNDLER_VERSION=$BUNDLER_VERSION" >> $GITHUB_ENV
+        echo "GEM_PATH=$GEM_PATH" >> $GITHUB_ENV
+        
+        echo "================================================"

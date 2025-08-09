@@ -1,0 +1,219 @@
+name: iOS Certificate Setup
+
+on:
+  workflow_dispatch:
+    inputs:
+      certificate_action:
+        description: 'Certificate action to perform'
+        required: true
+        default: 'initial_setup'
+        type: choice
+        options:
+          - initial_setup      # One-time: Create dev + dist certificates & profiles
+          - setup_dev          # Create/update development certificates only
+          - setup_dist         # Create/update distribution certificates only  
+          - update_profiles    # Update provisioning profiles only (new devices, etc)
+          - sync               # Download existing certificates (read-only)
+          - verify             # Just verify installed certificates
+      bundle_id_override:
+        description: 'Custom Bundle ID (leave empty to use GIDERX_BUNDLE_ID secret)'
+        required: false
+        type: string
+      verbose:
+        description: 'Enable verbose output'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  certificate-management:
+    name: iOS Certificate Management
+    runs-on: [self-hosted, macOS, giderx]
+    
+    env:
+      # Match Configuration
+      MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+      MATCH_GIT_BRANCH: ${{ secrets.MATCH_GIT_BRANCH }}
+      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      
+      # App Store Connect API - Your secret names
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+      
+      # App Store Connect API - Fastlane expected names
+      APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.ASC_KEY_P8_BASE64 }}
+      APP_STORE_CONNECT_API_KEY_IS_KEY_CONTENT_BASE64: true
+      
+      # App Configuration - Use override if provided, otherwise use secret
+      GIDERX_BUNDLE_ID: ${{ inputs.bundle_id_override || secrets.GIDERX_BUNDLE_ID }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      FASTLANE_TEAM_ID: ${{ secrets.FASTLANE_TEAM_ID }}
+      
+    steps:
+      - name: 📋 Workflow Information
+        run: |
+          echo "🎯 iOS Certificate Setup Workflow"
+          echo "📱 Action: ${{ inputs.certificate_action }}"
+          echo "📦 Bundle ID: $GIDERX_BUNDLE_ID"
+          echo "🔊 Verbose: ${{ inputs.verbose }}"
+          echo "🏃 Runner: ${{ runner.name }}"
+          echo "🌿 Branch: ${{ github.ref_name }}"
+          if [ "${{ inputs.bundle_id_override }}" != "" ]; then
+            echo "⚠️  Using custom Bundle ID override"
+          fi
+          echo ""
+          
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        
+      - name: Setup Ruby and Fastlane
+        uses: ./.github/actions/setup-ruby-fastlane
+        id: ruby_setup
+        with:
+          working-directory: .
+          ruby-version: '3'
+          install-bundler: 'true'
+          bundle-install: 'true'
+          
+      - name: 🔍 Check Current Certificates
+        if: inputs.certificate_action == 'verify' || inputs.verbose == true
+        run: |
+          echo "📱 Checking installed certificates..."
+          echo ""
+          echo "🔐 Code signing identities:"
+          security find-identity -v -p codesigning | grep -E "(iPhone|Apple)" || echo "No certificates found"
+          echo ""
+          echo "🔑 Keychain list:"
+          security list-keychains
+          echo ""
+          
+      - name: 🔄 Sync Certificates (Read-Only)
+        if: inputs.certificate_action == 'sync'
+        run: |
+          echo "📥 Syncing certificates from Match repository..."
+          echo "🌿 Branch: $MATCH_GIT_BRANCH"
+          echo "📦 Bundle ID: $GIDERX_BUNDLE_ID"
+          echo ""
+          
+          bundle exec fastlane ios sync_certificates
+          
+          echo ""
+          echo "✅ Certificate sync completed"
+          
+      - name: 🚀 Initial Setup (One-time)
+        if: inputs.certificate_action == 'initial_setup'
+        run: |
+          echo "🎯 Performing complete initial setup..."
+          echo "This will create both development and distribution certificates"
+          echo "🌿 Branch: $MATCH_GIT_BRANCH"
+          echo "📦 Bundle ID: $GIDERX_BUNDLE_ID"
+          echo ""
+          
+          bundle exec fastlane ios initial_setup
+          
+          echo ""
+          echo "✅ Complete initial setup finished!"
+          echo "Your self-hosted Mac is now fully configured for iOS builds"
+          
+      - name: 🔨 Setup Development Certificates
+        if: inputs.certificate_action == 'setup_dev'
+        run: |
+          echo "🔨 Setting up development certificates..."
+          echo "⚠️  This will create new certificates if they don't exist"
+          echo "🌿 Branch: $MATCH_GIT_BRANCH"
+          echo "📦 Bundle ID: $GIDERX_BUNDLE_ID"
+          echo ""
+          
+          bundle exec fastlane ios setup_certificates_dev
+          
+          echo ""
+          echo "✅ Development certificate setup completed"
+          
+      - name: 📦 Setup Distribution Certificates  
+        if: inputs.certificate_action == 'setup_dist'
+        run: |
+          echo "📦 Setting up App Store distribution certificates..."
+          echo "⚠️  This will create new certificates if they don't exist"
+          echo "🌿 Branch: $MATCH_GIT_BRANCH"
+          echo "📦 Bundle ID: $GIDERX_BUNDLE_ID"
+          echo ""
+          
+          bundle exec fastlane ios setup_certificates_dist
+          
+          echo ""
+          echo "✅ Distribution certificate setup completed"
+          
+      - name: 🔄 Update Provisioning Profiles Only
+        if: inputs.certificate_action == 'update_profiles'
+        run: |
+          echo "🔄 Updating provisioning profiles..."
+          echo "This keeps existing certificates and only updates profiles"
+          echo "Use this when adding new test devices or changing capabilities"
+          echo "🌿 Branch: $MATCH_GIT_BRANCH"
+          echo "📦 Bundle ID: $GIDERX_BUNDLE_ID"
+          echo ""
+          
+          bundle exec fastlane ios update_profiles
+          
+          echo ""
+          echo "✅ Provisioning profiles updated"
+          
+      - name: 📊 Final Certificate Verification
+        if: always()
+        run: |
+          echo ""
+          echo "========================================="
+          echo "📊 Final Certificate Status"
+          echo "========================================="
+          echo ""
+          
+          # Count certificates
+          CERT_COUNT=$(security find-identity -v -p codesigning | grep -c "iPhone" || echo "0")
+          echo "📱 iPhone certificates installed: $CERT_COUNT"
+          
+          # Show certificate details
+          if [ "$CERT_COUNT" -gt 0 ]; then
+            echo ""
+            echo "🔐 Certificate Details:"
+            security find-identity -v -p codesigning | grep "iPhone" | head -5
+          else
+            echo "⚠️  No iPhone certificates found in keychain"
+          fi
+          
+          # Check provisioning profiles
+          echo ""
+          echo "📄 Provisioning Profiles:"
+          ls -la ~/Library/MobileDevice/Provisioning\ Profiles/ 2>/dev/null | head -5 || echo "No provisioning profiles directory found"
+          
+      - name: 📝 Summary
+        if: always()
+        run: |
+          echo ""
+          echo "========================================="
+          echo "📝 Workflow Summary"
+          echo "========================================="
+          
+          if [ "${{ inputs.certificate_action }}" == "initial_setup" ]; then
+            echo "✅ Complete initial setup finished (dev + dist certificates)"
+            echo "   Your self-hosted Mac is fully configured!"
+          elif [ "${{ inputs.certificate_action }}" == "setup_dev" ]; then
+            echo "✅ Development certificates created/updated"
+          elif [ "${{ inputs.certificate_action }}" == "setup_dist" ]; then
+            echo "✅ Distribution certificates created/updated"
+          elif [ "${{ inputs.certificate_action }}" == "update_profiles" ]; then
+            echo "✅ Provisioning profiles updated (certificates unchanged)"
+          elif [ "${{ inputs.certificate_action }}" == "sync" ]; then
+            echo "✅ Certificates synced from Match repository (read-only)"
+          elif [ "${{ inputs.certificate_action }}" == "verify" ]; then
+            echo "✅ Certificate verification completed"
+          fi
+          
+          echo ""
+          echo "📱 Self-Hosted Mac Workflow:"
+          echo "  1. Run 'initial_setup' once (creates everything)"
+          echo "  2. Use 'update_profiles' when adding new devices"
+          echo "  3. Certificates persist on your Mac - no sync needed"
+          echo "  4. Only re-run setup if certificates expire (1 year)"
