@@ -1,0 +1,26 @@
+#!/bin/bash
+
+# Flutter CI/CD Bootstrap - GitHub CLI Extension Wrapper
+# This wrapper ensures the Node.js script runs properly
+
+# Get the directory where this script is located
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
+
+# Check if Node.js is installed
+if ! command -v node &> /dev/null; then
+    echo "❌ Error: Node.js is required but not installed."
+    echo "Please install Node.js from https://nodejs.org/"
+    exit 1
+fi
+
+# Check if npm/package.json exists (for dependencies)
+if [ -f "$SCRIPT_DIR/package.json" ]; then
+    cd "$SCRIPT_DIR"
+    if [ ! -d "node_modules" ]; then
+        echo "📦 Installing dependencies..."
+        npm install --silent
+    fi
+fi
+
+# Execute the Node.js CLI script
+exec node "$SCRIPT_DIR/bin/gh-flutter-cicd" "$@"
